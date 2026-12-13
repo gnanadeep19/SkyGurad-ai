@@ -1,0 +1,501 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>SkyGuard AI — Project Handbook and Viva Questions</title>
+<style>
+  @page { size: A4; margin: 16mm 15mm 16mm; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    font-family: "Segoe UI", "Helvetica Neue", Arial, sans-serif;
+    color: #17202b; font-size: 10.4pt; line-height: 1.5; background: #fff;
+    -webkit-print-color-adjust: exact; print-color-adjust: exact;
+  }
+  .cover { height: 258mm; display: flex; flex-direction: column; justify-content: center; page-break-after: always; }
+  .cover .rule { height: 5px; width: 110px; background: #0b7a75; margin-bottom: 26px; }
+  .cover .kicker { color: #0b7a75; letter-spacing: .18em; font-size: 9pt; font-weight: 700; text-transform: uppercase; }
+  .cover h1 { font-size: 34pt; line-height: 1.06; margin: 14px 0 12px; letter-spacing: -1px; }
+  .cover h2 { font-size: 15pt; font-weight: 500; color: #44505e; margin: 0 0 34px; }
+  .cover .meta { border-top: 1px solid #cfd8e0; padding-top: 16px; font-size: 9.6pt; color: #44505e; max-width: 118mm; }
+  .cover .meta b { color: #17202b; }
+  .cover .badge { display: inline-block; margin-top: 26px; border: 1px solid #0b7a75; color: #0b7a75; border-radius: 4px; padding: 4px 9px; font-size: 8.6pt; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; }
+  h1.sec { font-size: 18pt; margin: 0 0 4px; letter-spacing: -.3px; page-break-before: always; }
+  h1.sec .no { color: #0b7a75; margin-right: 8px; }
+  .lede { color: #5b6675; font-size: 9.8pt; margin: 0 0 16px; }
+  h2 { font-size: 12.4pt; margin: 13px 0 5px; }
+  h3 { font-size: 10.6pt; margin: 10px 0 4px; }
+  p { margin: 0 0 8px; }
+  ul, ol { margin: 0 0 9px; padding-left: 18px; }
+  li { margin-bottom: 3px; }
+  table { width: 100%; border-collapse: collapse; margin: 6px 0 12px; font-size: 8.9pt; }
+  th { background: #eef4f4; text-align: left; font-weight: 600; }
+  th, td { border: 1px solid #ccd7de; padding: 4px 6px; vertical-align: top; }
+  tr { page-break-inside: avoid; }
+  .answer { border-left: 4px solid #0b7a75; background: #f1f8f7; padding: 10px 13px; margin: 10px 0 14px; page-break-inside: avoid; }
+  .answer .lab { display: block; font-size: 8.4pt; letter-spacing: .1em; text-transform: uppercase; color: #0b7a75; font-weight: 700; margin-bottom: 3px; }
+  .warn { border-left-color: #b26a12; background: #fdf6ec; }
+  .warn .lab { color: #b26a12; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .card { border: 1px solid #d3dde3; border-radius: 6px; padding: 10px 12px; page-break-inside: avoid; }
+  .card h3 { margin-top: 0; }
+  .qa { margin: 0 0 11px; page-break-inside: avoid; }
+  .qa .q { font-weight: 700; color: #0b3d3a; }
+  .qa .a { color: #2b3542; }
+  .qa .a::before { content: "A. "; font-weight: 700; color: #0b7a75; }
+  .qgroup { margin: 6px 0 2px; font-size: 11.4pt; color: #0b7a75; border-bottom: 1px solid #d3dde3; padding-bottom: 2px; }
+  code, .mono { font-family: "Consolas", "Courier New", monospace; font-size: 8.9pt; background: #f2f5f7; padding: 0 3px; border-radius: 2px; }
+  .small { font-size: 8.6pt; color: #5b6675; }
+  .toc { max-width: 150mm; }
+  .toc div { display: flex; justify-content: space-between; border-bottom: 1px dotted #b9c6cf; padding: 5px 0; font-size: 10.2pt; }
+  .toc b { font-weight: 600; }
+  .footnote { font-size: 8.4pt; color: #64707e; margin-top: 10px; }
+  .pill { display: inline-block; background: #eef4f4; border-radius: 10px; padding: 1px 7px; font-size: 8.2pt; font-weight: 600; color: #0b5a55; }
+  .formula { font-family: "Cambria Math", Georgia, serif; font-size: 10.6pt; background: #f7f9fa; border: 1px solid #dde5ea; padding: 7px 10px; margin: 7px 0 10px; text-align: center; }
+</style>
+</head>
+<body>
+
+<div class="cover">
+  <div class="rule"></div>
+  <div class="kicker">Project Handbook &amp; Viva Preparation</div>
+  <h1>SkyGuard AI</h1>
+  <h2>Source-aware anomaly triage for automatic weather station networks</h2>
+  <div class="meta">
+    <p><b>What this document contains:</b> project overview, architecture, the exact model and its parameters, the datasets used, the training / split protocol, evaluation results, and 35 viva questions with answers.</p>
+    <p><b>Model version:</b> v1.1.0 &nbsp;·&nbsp; <b>Models in the repo:</b> Isolation Forest + robust median/MAD baseline (operational), LSTM and autoencoder (offline experiments, not promoted)</p>
+    <p><b>Prepared:</b> 25 November 2026 &nbsp;·&nbsp; <b>Stack:</b> TypeScript, Node.js, Express, React, PostgreSQL / JSONL</p>
+  </div>
+  <div class="badge">Flags are triage signals, not verified sensor faults</div>
+</div>
+
+<h1 class="sec"><span class="no">0</span>Contents</h1>
+<p class="lede">Read Sections 3–5 first; they contain the direct answers examiners usually ask for.</p>
+<div class="toc">
+  <div><b>1. Project at a glance</b><span>problem, goal, what was built</span></div>
+  <div><b>2. System architecture and features</b><span>ingestion, storage, incidents, security</span></div>
+  <div><b>3. Which model is used</b><span>hybrid detector, equations, parameters</span></div>
+  <div><b>4. Datasets</b><span>NOAA GHCNh, Open-Meteo, IMD, NOAA METAR, replay, CSV, synthetic</span></div>
+  <div><b>5. Training and split ratio</b><span>the exact protocol and why</span></div>
+  <div><b>6. Evaluation results</b><span>flag rates, held-out months, model comparison</span></div>
+  <div><b>7. Viva questions and answers</b><span>35 questions in six groups</span></div>
+  <div><b>8. Limitations and future work</b><span>what the project does not claim</span></div>
+  <div><b>9. Quick-answer sheet</b><span>one-line answers for the last minute</span></div>
+</div>
+
+<h1 class="sec"><span class="no">1</span>Project at a glance</h1>
+<p class="lede">SkyGuard AI is a full-stack monitoring prototype for automatic weather station (AWS) networks.</p>
+
+<h2>1.1 The problem</h2>
+<p>An AWS network produces a continuous stream of temperature, relative humidity and pressure readings. A reading that looks unusual can mean three very different things: unusual weather, a telemetry / parsing problem, or a failing sensor. Real operational archives almost never record which one occurred. As a result, supervised anomaly detection — which needs labelled faults — is usually impossible, and a system that prints only an anomaly score does not answer the operator's real question: <i>should I spend time on this, and what should I compare it against?</i></p>
+
+<h2>1.2 The goal</h2>
+<p>Treat the problem as <b>triage</b>, not supervised classification. SkyGuard ingests, validates and source-tags observations; scores them against a station-specific baseline without needing fault labels; separates regional weather from localized irregularities; and turns repeated flags into an incident that a human can review, assign and resolve.</p>
+
+<h2>1.3 What was built</h2>
+<div class="grid2">
+  <div class="card">
+    <h3>Detection</h3>
+    <ul>
+      <li>Robust median / MAD station profile</li>
+      <li>Dependency-free Isolation Forest (64 trees)</li>
+      <li>Weighted fusion into a 0–1 triage score</li>
+      <li>Network spatial-agreement term</li>
+      <li>Sustained-drift and frozen-sensor rules</li>
+      <li>Per-station threshold calibration</li>
+    </ul>
+  </div>
+  <div class="card">
+    <h3>Operations</h3>
+    <ul>
+      <li>Validation with named issue codes; raw inputs retained</li>
+      <li>Source separation: Open-Meteo, station API, replay, uploads, legacy</li>
+      <li>Incidents with evidence, assignment, outcome and audit trail</li>
+      <li>Durable e-mail notification outbox with retries</li>
+      <li>Dashboard, station feed, analytics, data quality</li>
+      <li>Optional TOTP for administrators; HTTPS device gateway</li>
+    </ul>
+  </div>
+</div>
+
+<h2>1.4 Technology</h2>
+<table>
+  <tr><th>Layer</th><th>Technology</th><th>Why</th></tr>
+  <tr><td>Backend / detector</td><td>TypeScript on Node.js (Express)</td><td>Runs the API and the detector in one process; no Python service or GPU required.</td></tr>
+  <tr><td>Frontend</td><td>React 19, Vite, Recharts, Tailwind</td><td>Dashboard, map, charts and incident workflow.</td></tr>
+  <tr><td>Storage</td><td>PostgreSQL (<span class="mono">pg</span>), JSONL file mode</td><td>Durable relational store in deployment; JSONL for local demo and migration.</td></tr>
+  <tr><td>ML</td><td>In-repository Isolation Forest, median/MAD statistics</td><td>No ML dependency, deterministic and reproducible.</td></tr>
+  <tr><td>Tests / CI</td><td>Vitest, <span class="mono">tsc --noEmit</span>, production build</td><td>Unit and isolated integration checks; CI on every push.</td></tr>
+</table>
+
+<h1 class="sec"><span class="no">2</span>System architecture and features</h1>
+
+<h2>2.1 Data flow</h2>
+<p>Weather source(s) → validation and source tagging → JSONB event journal + accepted <span class="mono">observations</span> → rolling detector → <span class="mono">anomaly_results</span> and <span class="mono">alerts</span> → incident lifecycle → notification outbox → dashboard / API.</p>
+<p>Collection is driven by a non-overlapping scheduler: the next timer is armed only after the previous run settles, so a slow upstream call delays the next poll instead of piling up. In the current implementation, current conditions are requested every ingestion cycle (default 15 minutes) while the hourly history used for baselines is refreshed every 60 minutes (configurable) and covers four days. Open-Meteo requests are batched 20 locations at a time.</p>
+
+<h2>2.2 Source separation (an important design decision)</h2>
+<table>
+  <tr><th>Source label</th><th>Meaning</th><th>Used for scoring?</th></tr>
+  <tr><td><span class="mono">open-meteo</span></td><td>Model-grid estimates from a public API</td><td>Yes, for the dashboard series</td></tr>
+  <tr><td><span class="mono">station-api</span></td><td>Authenticated station / device submissions</td><td>Yes, including incidents</td></tr>
+  <tr><td><span class="mono">replay</span></td><td>Bundled demonstration series</td><td>Display only; labelled replay</td></tr>
+  <tr><td><span class="mono">uploaded</span></td><td>CSV history analysed offline</td><td>Analysis only; never mixed into live charts</td></tr>
+  <tr><td><span class="mono">live</span> / <span class="mono">legacy-unknown</span></td><td>Older or unclassified records</td><td>Filtered by source</td></tr>
+</table>
+<p>IMD AWS and NOAA METAR feeds are <b>reference-only</b>: they are displayed for comparison and are not scored or stored as station telemetry. This avoids mixing a national mean-sea-level pressure with a station pressure reading.</p>
+
+<h2>2.3 Ingestion, validation and storage</h2>
+<ul>
+  <li>Every observation is validated for station identity, timestamp, numeric ranges and units. Broad screening limits are temperature −90 to 65 °C, humidity 0–100 %, pressure 300–1100 hPa.</li>
+  <li>Rejected and duplicate inputs are still journalled with the original payload, the failed field and the message. The Data Quality page and <span class="mono">/api/quality-events</span> expose them.</li>
+  <li>A duplicate is defined by the triple <span class="mono">(source, station_id, observed_at)</span> and is rejected rather than overwritten.</li>
+  <li>PostgreSQL keeps <span class="mono">observation_events</span> (raw) separate from <span class="mono">observations</span> (accepted), with indexes on source/station/time.</li>
+  <li>File mode (JSONL) is the documented local fallback and is compacted/retained by scripts; PostgreSQL is the deployment store.</li>
+</ul>
+
+<h2>2.4 Incidents, notifications and audit</h2>
+<p>Repeated flags for one station are grouped into a single active incident (unique partial index on source + station + active status). The lifecycle is <b>open → acknowledged → investigating → resolved</b>. Resolution records an outcome — <span class="mono">sensor_fault</span>, <span class="mono">weather_event</span>, <span class="mono">false_alarm</span> or <span class="mono">undetermined</span> — and every transition writes to an ordered action log and an audit table. E-mail is delivered through a durable outbox with locked jobs, retries and an escalation message, so a mail failure cannot roll back a detection.</p>
+
+<h2>2.5 Security</h2>
+<ul>
+  <li>Accounts: salted scrypt hashes, constant-time comparison, failed-login limiting, eight-hour sessions.</li>
+  <li>Device credentials: random, station-scoped, expiring, revocable; only a hash is stored.</li>
+  <li>Gateway: TLS 1.2+, one route, body limit, per-address rate limit, no cookie or proxy-header forwarding.</li>
+  <li>Optional TOTP for administrator sign-in; administrator-only metrics and configuration routes.</li>
+</ul>
+
+<h1 class="sec"><span class="no">3</span>Which model is used?</h1>
+<div class="answer">
+  <span class="lab">Direct answer</span>
+  The operational model is a <b>hybrid unsupervised anomaly detector</b>: (1) a per-station robust <b>median / MAD</b> baseline, (2) a dependency-free <b>Isolation Forest</b> over six features, fused as <b>0.7 × forest + 0.3 × robust deviation</b>, plus (3) a <b>network spatial-agreement</b> term for regional-vs-local classification and (4) separate sustained-drift and frozen-sensor rules. Model version <b>v1.1.0</b>. An LSTM and a window autoencoder were also implemented and evaluated offline, but were deliberately <b>not promoted</b>.
+</div>
+
+<h2>3.1 Feature vector</h2>
+<p>Each reading becomes a six-dimensional vector of levels and one-step increments, for the fields temperature (T), humidity (H) and pressure (P):</p>
+<div class="formula">x<sub>t</sub> = [ T<sub>t</sub>, H<sub>t</sub>, P<sub>t</sub>, ΔT<sub>t</sub>, ΔH<sub>t</sub>, ΔP<sub>t</sub> ]</div>
+<p>Increments make the detector sensitive to a step change without treating a station's absolute climate as abnormal (a Leh station at −5 °C is normal; an 8 °C jump in one reading is not). The first reading in a window has zero increments.</p>
+
+<h2>3.2 Robust baseline (median / MAD)</h2>
+<p>For each of the six features the profile stores a median <span class="mono">c<sub>j</sub></span> and a scaled median absolute deviation <span class="mono">σ<sub>j</sub> = max(1.4826 · MAD, ε)</span>. A per-field deviation is <span class="mono">z<sub>j</sub> = (x<sub>j</sub> − c<sub>j</sub>) / σ<sub>j</sub></span>, and a field is reported as "affected" when <span class="mono">|z<sub>j</sub>| ≥ 2</span>.</p>
+<p><b>Why median/MAD?</b> The mean and standard deviation are themselves inflated by the outlier being sought, so a single bad reading can hide inside a wider baseline. The median and MAD have a high breakdown point and are not pulled by the very points the detector must flag. The floor <span class="mono">ε</span> prevents division by zero when a sensor reports a perfectly constant value — exactly what a frozen sensor produces.</p>
+
+<h2>3.3 Isolation Forest</h2>
+<p>The forest is implemented in-repository with no external ML dependency. It grows <b>64 trees</b>, each on a random subsample of at most <b>96</b> standardized six-feature vectors (the configured sample size is 128, but it is capped by the 96-reading window), with depth limited to <span class="mono">⌈log₂ ψ⌉</span> and a split chosen at random between the feature minimum and maximum. A point's score is based on its average path length:</p>
+<div class="formula">s(x) = 2<sup>−E[h(x)] / c(ψ)</sup>, &nbsp;&nbsp; c(n) = 2H(n−1) − 2(n−1)/n</div>
+<p>Randomness comes from a seeded 32-bit linear congruential generator, so replaying the same file produces the same scores and a saved report can be reproduced. Raw isolation scores depend on sample shape and size, so before fusion the score is rescaled:</p>
+<div class="formula">s′ = clamp( (s − 0.35) / 0.5, 0, 1 )</div>
+
+<h2>3.4 Fusion and decision</h2>
+<div class="formula">z = clamp( (|z<sub>T</sub>|/4 + |z<sub>H</sub>|/4 + |z<sub>P</sub>|/3) / 3, 0, 1 )</div>
+<div class="formula">a = 0.7 · s′ + 0.3 · z &nbsp;&nbsp;(when a profile exists); &nbsp; a = z &nbsp;&nbsp;(insufficient history)</div>
+<p>The score is rounded to two decimals, clamped to [0.01, 0.99], and mapped to <b>Healthy / Warning / Critical</b> using thresholds <b>0.32 / 0.62</b> (configurable). A derived health index is <span class="mono">clamp(round(100 − 65a), 20, 100)</span>. Neither the score nor the health index is a probability or a measurement of equipment condition, which is why the API returns <span class="mono">confidence: null</span>.</p>
+
+<h2>3.5 Spatial agreement (network level)</h2>
+<p>For a station, neighbours within <b>250 km</b> are combined by inverse-distance weighting (1/d²). With at least three neighbours, the expected value per field and the residual give a robust z; a station is a <b>local deviation</b> when any |z| ≥ 3. At network level, a <b>regional weather</b> classification requires at least <span class="mono">max(2, ⌈0.5N⌉)</span> flagged stations and spatial agreement of at least 40%. Critical flags without that agreement are labelled <b>localized anomaly</b>; warnings without it are <b>mixed</b>. These labels describe the pattern, not the cause.</p>
+
+<h2>3.6 Sustained drift and frozen sensors</h2>
+<table>
+  <tr><th>Rule</th><th>Logic</th><th>Trigger</th><th>Use</th></tr>
+  <tr>
+    <td>Sustained change</td>
+    <td>For each reading in the latest 24 h, subtract the median of the same UTC hour over the preceding 14 days; compare the median residual of the two halves of the window.</td>
+    <td>Halves differ by ≥ 1 °C / 5 pp / 2 hPa with ≥ 70 % directional agreement; needs 7 prior days per hour, 6 recent readings spanning 18 h, gaps ≤ 6 h, 3 readings per half.</td>
+    <td>Analytics review signal; not live alerting.</td>
+  </tr>
+  <tr>
+    <td>Frozen sensor</td>
+    <td>Look for a near-constant trace: ≥ 8 readings within 2 h, spanning ≥ 1 h, gaps ≤ 30 min.</td>
+    <td>Range ≤ 0.05 °C, 0.1 pp or 0.1 hPa.</td>
+    <td>Fresh station submissions, at most once per station-hour; can open a Warning incident.</td>
+  </tr>
+</table>
+
+<h2>3.7 Default configuration</h2>
+<table>
+  <tr><th>Parameter</th><th>Value</th><th>Parameter</th><th>Value</th></tr>
+  <tr><td>Warning threshold</td><td>0.32</td><td>Forest trees</td><td>64</td></tr>
+  <tr><td>Critical threshold</td><td>0.62</td><td>Subsample size</td><td>min(128, window) ≤ 96</td></tr>
+  <tr><td>Baseline window</td><td>96 readings</td><td>Fusion weights</td><td>0.7 forest / 0.3 robust</td></tr>
+  <tr><td>Minimum history</td><td>24 readings</td><td>Affected-field cut-off</td><td>|z| ≥ 2</td></tr>
+  <tr><td>Refit interval</td><td>24 readings</td><td>Regional fraction</td><td>0.5</td></tr>
+  <tr><td>Ingestion interval</td><td>15 min (1–1440)</td><td>Stale age</td><td>30 min</td></tr>
+  <tr><td>Drift thresholds</td><td>1 °C / 5 pp / 2 hPa</td><td>Directional agreement</td><td>70 %</td></tr>
+</table>
+
+<h2>3.8 Why this model, and why not deep learning?</h2>
+<ul>
+  <li><b>No labels required.</b> No verified sensor-fault labels exist in the data, so a supervised classifier cannot be trained honestly.</li>
+  <li><b>Cheap and deployable.</b> A profile refit is 64 trees over ≤ 96 samples of six features — <span class="mono">O(ψ log ψ)</span> per tree, independent of total history length. It runs inside the same Node process on a laptop, with no GPU or Python runtime.</li>
+  <li><b>Explainable.</b> The robust term names the field and direction; the forest catches joint configurations that no single field explains.</li>
+  <li><b>Reproducible.</b> A seeded generator makes historical replays deterministic.</li>
+  <li><b>Deep models need calibration and do not explain per field.</b> The LSTM and autoencoder were implemented and evaluated, but flagged 40/50 unmodified Chennai windows (autoencoder) or behaved inconsistently (LSTM), with no label evidence of benefit — so they were not promoted.</li>
+</ul>
+
+<h1 class="sec"><span class="no">4</span>Datasets</h1>
+<p class="lede">Four real/reference sources, one replay source, uploaded CSV, and synthetic perturbations. None of the historical samples carries verified sensor-fault labels.</p>
+
+<table>
+  <tr><th>Dataset</th><th>Type and size</th><th>Period / coverage</th><th>How it is used</th><th>Labels</th></tr>
+  <tr>
+    <td><b>NOAA GHCNh v1</b><br><span class="small">Global Historical Climatology Network hourly</span></td>
+    <td>Real historical station observations. 9 station-months from 4 airports. Key sample: Chennai Jan 2024, <b>248</b> complete rows (from 1,488 source rows; 1,240 excluded for missing fields).</td>
+    <td>Chennai (VOMM) Jan + Feb + Jul 2024; Dubai (OMDB) Jan + Jul; Singapore Changi (WSSS) Jan + Jul; London Heathrow (EGLL) Jan + Jul.</td>
+    <td>Offline temporal replay through the detector, multi-station comparison, controlled perturbations, drift review.</td>
+    <td>None. Humidity is derived from temperature and dew point, not an independent humidity measurement.</td>
+  </tr>
+  <tr>
+    <td><b>Open-Meteo API</b></td>
+    <td>Model-grid estimates for <b>100</b> bundled Indian station locations across six regions. Current conditions every cycle; hourly history refreshed every 60 min and covering 4 days.</td>
+    <td>Live / near-real-time.</td>
+    <td>Default dashboard series and the live detector feed.</td>
+    <td>n/a — not physical measurements.</td>
+  </tr>
+  <tr>
+    <td><b>NOAA METAR</b></td>
+    <td>Live airport observation feed (single ICAO, VOMM Chennai), 3-hour window, 10-minute cache.</td>
+    <td>Live.</td>
+    <td>Independent reference panel; never scored.</td>
+    <td>n/a.</td>
+  </tr>
+  <tr>
+    <td><b>IMD AWS</b></td>
+    <td>Optional national AWS reference, configured by environment variables.</td>
+    <td>Live when configured.</td>
+    <td>Reference panel only. Not stored or scored, because IMD publishes mean-sea-level pressure and its station identities are not mapped to the bundled network.</td>
+    <td>n/a.</td>
+  </tr>
+  <tr>
+    <td><b>Replay</b></td>
+    <td>Synthetic demonstration series for the 100 bundled locations, deterministic offsets.</td>
+    <td>Generated at request time.</td>
+    <td>Clearly labelled fallback when a live source is unavailable.</td>
+    <td>n/a — demonstration only.</td>
+  </tr>
+  <tr>
+    <td><b>Uploaded CSV</b></td>
+    <td>Any historical file with station, UTC timestamp, temperature, humidity, pressure; up to 5,000 unique station timestamps. Sample: <span class="mono">data/examples/sample-observations.csv</span>.</td>
+    <td>User supplied.</td>
+    <td>Isolated analysis in the browser/backend; never merged into the live series.</td>
+    <td>Optional <span class="mono">fault_label</span> column (1 / 0 / blank).</td>
+  </tr>
+  <tr>
+    <td><b>Synthetic perturbations</b></td>
+    <td>Single-reading changes and 24-hour ramps: temperature ±1 / ±2 / ±4 °C; humidity ±5 pp / ±15 pp; pressure ±2 / ±6 hPa; 27 ramp windows.</td>
+    <td>Applied to Chennai, Dubai and Singapore 2024 samples.</td>
+    <td>Controlled sensitivity checks on identical control windows.</td>
+    <td>Injected, not verified faults.</td>
+  </tr>
+</table>
+
+<div class="answer warn">
+  <span class="lab">Exam-safe wording</span>
+  NOAA GHCNh is <b>real historical station data</b>. Open-Meteo is <b>model output</b>, not a measurement from your equipment. The replay series is <b>synthetic</b>. No dataset in the repository contains verified sensor-fault labels, so every reported percentage is a <b>flag rate</b>, not accuracy, precision or recall.
+</div>
+
+<h1 class="sec"><span class="no">5</span>Training and split ratio</h1>
+
+<div class="answer">
+  <span class="lab">Direct answer to "what is your train/test split?"</span>
+  <b>The operational detector has no train/test split.</b> It is unsupervised: each reading is scored against a rolling, station-specific baseline built only from <i>earlier</i> readings — minimum <b>24</b>, window <b>96</b>, refitted every <b>24</b> readings. Historical files are replayed in chronological order with a 24-reading warm-up. The only neural experiments use a chronological <b>60 % train / 20 % validation (calibration) / 20 % test</b> split per station-month.
+</div>
+
+<h2>5.1 Split ratios actually used</h2>
+<table>
+  <tr><th>Component</th><th>Split / protocol</th><th>Details</th></tr>
+  <tr>
+    <td>Operational hybrid detector (Isolation Forest + median/MAD)</td>
+    <td><b>No train/test split</b>; rolling temporal baseline</td>
+    <td>Every observation is scored using only earlier observations. Warm-up = first 24 readings (not scored). Baseline = up to the latest 96 readings. Refit every 24 new readings. This is the standard for unlabelled streaming anomaly detection and prevents future information leaking into a past score.</td>
+  </tr>
+  <tr>
+    <td>Historical evaluation (CSV replay)</td>
+    <td><b>Chronological replay, no random shuffle</b></td>
+    <td>Chennai January: 248 rows → 24 warm-up → 224 scored. Each point uses only earlier points; reports record the dataset SHA-256 and thresholds.</td>
+  </tr>
+  <tr>
+    <td>Threshold calibration</td>
+    <td><b>Quantile policy on scored history</b></td>
+    <td>Per station, warning threshold = 95th percentile of scores (5 % review budget) and critical = 99th percentile (1 % budget); minimum 24 scored readings. Budgets are policy, not probability.</td>
+  </tr>
+  <tr>
+    <td>LSTM and autoencoder comparison (Phase 5)</td>
+    <td><b>60 / 20 / 20 chronological</b></td>
+    <td>First 60 % of a station-month = training, next 20 % = validation and threshold calibration, final 20 % = test. Each method uses its own 95th-percentile validation threshold. Months are processed separately; there is no held-out-station test.</td>
+  </tr>
+  <tr>
+    <td>Label-based evaluation (if labels are supplied)</td>
+    <td><b>Predefined later period / separate stations</b></td>
+    <td>The label schema is <span class="mono">fault_label ∈ {1, 0, blank}</span>; blank means unknown, not healthy. Duplicate labelled timestamps are rejected, and positive labels in training/calibration are refused.</td>
+  </tr>
+</table>
+
+<h2>5.2 Why 24 and 96?</h2>
+<ul>
+  <li><b>24 minimum:</b> a full day of hourly readings is the smallest window that contains a diurnal cycle; below that, a robust median and MAD are too unstable to score against.</li>
+  <li><b>96 window:</b> four days of hourly readings smooth short weather noise while remaining local enough to track seasonal and synoptic drift. It bounds memory and compute per station.</li>
+  <li><b>Refit every 24:</b> the baseline follows changes at bounded cost instead of either freezing forever or retraining on every reading.</li>
+  <li><b>No rescoring of warm-up:</b> a reading that was "insufficient" is not later rescored with future data, because that would leak information into the historical replay.</li>
+</ul>
+
+<h2>5.3 What "training" means here</h2>
+<p>The model does not learn class boundaries. "Training" is profile fitting: computing the per-feature median and scaled MAD from the window, robustly standardizing the window, and growing 64 isolation trees. No gradient descent, no epochs, no labelled examples. For the live Open-Meteo path, profiles are rebuilt only when the hourly window actually advances (the newest hourly timestamp changes); the CSV replay path refits every 24 readings.</p>
+
+<h2>5.4 Leakage and independence controls</h2>
+<ul>
+  <li>Only earlier observations are used at each timestamp; the warm-up period is excluded from the metrics.</li>
+  <li>Candidate thresholds were fitted once on a development sample and then held fixed on later station-months.</li>
+  <li>Every report records the input hash and thresholds so a result is tied to an exact file.</li>
+  <li>The project explicitly states that the station-months were explored during development and are <b>not</b> independent project-wide holdouts.</li>
+</ul>
+
+<h1 class="sec"><span class="no">6</span>Evaluation results</h1>
+
+<h2>6.1 Chennai January 2024 (248 NOAA rows)</h2>
+<table>
+  <tr><th>Item</th><th>Value</th><th>Item</th><th>Value</th></tr>
+  <tr><td>Rows available</td><td>248</td><td>Warm-up / scored</td><td>24 / 224</td></tr>
+  <tr><td>Warning flags</td><td>69</td><td>Critical flags</td><td>0</td></tr>
+  <tr><td>Flag rate</td><td><b>30.8 %</b></td><td>Verified labels</td><td>0</td></tr>
+</table>
+<p>This is a flag rate, not an error rate. The absence of critical flags is also not a success: the fused score rarely reaches 0.62 on a single field. Flagging concentrated at 06:00 and 09:00 UTC (86 % and 82 %) and disappeared at 18:00 and 21:00 UTC, which is consistent with a pooled-hours baseline interacting with the diurnal cycle; it cannot be diagnosed without labels.</p>
+
+<h2>6.2 Held-out station-months</h2>
+<table>
+  <tr><th>Station and period</th><th>Matched readings</th><th>Current detector flagged</th></tr>
+  <tr><td>Chennai, Feb 2024</td><td>174</td><td>56 (32.2 %)</td></tr>
+  <tr><td>Chennai, Jul 2024</td><td>182</td><td>54 (29.7 %)</td></tr>
+  <tr><td>Singapore, Jan 2024</td><td>576</td><td>183 (31.8 %)</td></tr>
+  <tr><td>Singapore, Jul 2024</td><td>563</td><td>167 (29.7 %)</td></tr>
+  <tr><td>Dubai, Jan 2024</td><td>192</td><td>67 (34.9 %)</td></tr>
+  <tr><td>Dubai, Jul 2024</td><td>181</td><td>49 (27.1 %)</td></tr>
+  <tr><td>London Heathrow, Jan 2024</td><td>573</td><td>311 (54.3 %)</td></tr>
+  <tr><td>London Heathrow, Jul 2024</td><td>525</td><td>236 (45.0 %)</td></tr>
+</table>
+<p>Flag rates range from <b>27.1 %</b> to <b>54.3 %</b>. The operating point is therefore not portable: a fixed global threshold produces very different review burdens across stations and seasons. This motivates per-station calibration.</p>
+
+<h2>6.3 LSTM and autoencoder comparison (60/20/20)</h2>
+<table>
+  <tr><th>Station-month (test windows)</th><th class="mono">Simple rule</th><th class="mono">Hybrid baseline</th><th class="mono">LSTM</th><th class="mono">Autoencoder</th></tr>
+  <tr><td>Chennai, Jan (50)</td><td>0</td><td>0</td><td>7</td><td>40</td></tr>
+  <tr><td>Chennai, Feb (46)</td><td>0</td><td>0</td><td>0</td><td>2</td></tr>
+  <tr><td>Dubai, Jan (50)</td><td>0</td><td>6</td><td>5</td><td>17</td></tr>
+</table>
+<p>Counts are flags on <b>unmodified</b> test windows, not false alarms (no labels). The autoencoder flagged 40 of 50 unmodified Chennai January windows, which is an implausible operating point, and behaved completely differently on the other months. The decision was to retain the hybrid detector and not promote either neural model.</p>
+
+<h2>6.4 Calibration and threshold transfer</h2>
+<p>A single global threshold transferred poorly: Singapore July was flagged at 21 % while London January reached 54.3 %. Per-station calibration replaces the global thresholds with station score quantiles derived from a review budget (default 5 % warning, 1 % critical, minimum 24 scored readings). The budget is a policy statement — "flag at most 5 % of this station's readings for review" — not a calibrated probability.</p>
+
+<h1 class="sec"><span class="no">7</span>Viva questions and answers</h1>
+
+<h2 class="qgroup">A. Project basics</h2>
+
+<div class="qa"><span class="q">1. What is SkyGuard AI in one sentence?</span><br><span class="a">A source-aware monitoring and triage system for automatic weather station networks that validates and scores temperature, humidity and pressure readings, separates regional weather from localized irregularities, and turns repeated flags into reviewable incidents.</span></div>
+
+<div class="qa"><span class="q">2. Why "triage" and not "classification"?</span><br><span class="a">Because the archive has no verified labels saying whether a reading was weather, telemetry or a faulty sensor. The system ranks readings for human review and states what to compare, instead of claiming a diagnosis it cannot support.</span></div>
+
+<div class="qa"><span class="q">3. What are the inputs and outputs of the system?</span><br><span class="a">Inputs: station observations (temperature, humidity, pressure, timestamp, station ID, coordinates) from live APIs, station submissions, replay or uploads. Outputs: a 0–1 anomaly score, Healthy/Warning/Critical status, a health index, per-field deviations, evidence, a network weather-event classification, and incident records.</span></div>
+
+<div class="qa"><span class="q">4. Why did you keep the raw input as well as the accepted observation?</span><br><span class="a">So an operator can see exactly what arrived, which field failed and which limit was applied. Provenance is cheap to capture at ingestion and almost impossible to reconstruct later.</span></div>
+
+<div class="qa"><span class="q">5. What is source separation and why does it matter?</span><br><span class="a">Every record carries a source label (open-meteo, station-api, replay, uploaded, legacy). Charts and analysis filter by source, so a model estimate or demonstration replay can never be mistaken for a physical station measurement. Pressures are not mixed either: station pressure and mean-sea-level pressure are different quantities.</span></div>
+
+<h2 class="qgroup">B. Model</h2>
+
+<div class="qa"><span class="q">6. Which model did you use?</span><br><span class="a">A hybrid unsupervised detector: a per-station median/MAD robust baseline, a 64-tree Isolation Forest over six features, fused as 0.7 forest score + 0.3 robust deviation, plus spatial agreement for regional-vs-local classification and separate sustained-drift and frozen-sensor rules.</span></div>
+
+<div class="qa"><span class="q">7. Why Isolation Forest?</span><br><span class="a">It needs no labels, is linear in sample count, has few hyperparameters, isolates joint multivariate outliers that single-field rules miss, and can be implemented without a Python or GPU dependency. A seeded generator makes it reproducible.</span></div>
+
+<div class="qa"><span class="q">8. Why median and MAD instead of mean and standard deviation?</span><br><span class="a">Mean and standard deviation are inflated by the outliers being detected. The median and scaled MAD are robust with a high breakdown point, so one bad reading cannot widen the baseline enough to hide itself.</span></div>
+
+<div class="qa"><span class="q">9. Why six features and not three?</span><br><span class="a">The three levels describe the state; the three one-step increments describe change. Adding increments catches step changes and spikes without labelling a station's normal climate as anomalous. It also means the first reading in a window cannot be flagged on change alone.</span></div>
+
+<div class="qa"><span class="q">10. What exactly does the anomaly score mean?</span><br><span class="a">A unitless triage score in [0.01, 0.99], not a probability. It is compared with two policy thresholds (0.32 warning, 0.62 critical) to choose a review priority.</span></div>
+
+<div class="qa"><span class="q">11. Why is <span class="mono">confidence</span> always null?</span><br><span class="a">Because no probability has been calibrated against verified fault labels. Returning a plausible-looking number would invite over-trust, so the field is explicitly null.</span></div>
+
+<div class="qa"><span class="q">12. Why the 0.7 / 0.3 fusion weights?</span><br><span class="a">A pragmatic, documented heuristic: the forest captures joint configurations, while the robust term is explainable and stabilizes cold-start stations. The weights were not tuned on labels and are exposed in configuration.</span></div>
+
+<div class="qa"><span class="q">13. How does the spatial term distinguish weather from a local problem?</span><br><span class="a">Neighbours within 250 km are combined by inverse-distance weighting; a station is a local deviation when any residual z ≥ 3. At network level, a regional-weather call requires enough flagged stations and at least 40 % spatial agreement; otherwise a critical flag is labelled a localized anomaly. The label describes the pattern, not a proven cause.</span></div>
+
+<div class="qa"><span class="q">14. How do you detect a slow drift that a point detector misses?</span><br><span class="a">A same-UTC-hour baseline over the preceding 14 days is subtracted from each reading in the latest 24-hour window; the median residuals of the two halves are compared. A review is raised at 1 °C / 5 pp / 2 hPa with at least 70 % directional agreement, subject to coverage requirements.</span></div>
+
+<div class="qa"><span class="q">15. How do you detect a frozen sensor?</span><br><span class="a">Eight or more readings within two hours, spanning at least one hour with gaps under 30 minutes, whose range is no more than 0.05 °C, 0.1 pp or 0.1 hPa. A genuinely calm night can also look flat, so it is a review signal.</span></div>
+
+<div class="qa"><span class="q">16. What is the computational complexity?</span><br><span class="a">A refit grows 64 trees over at most 96 six-feature samples, O(ψ log ψ) per tree, independent of total history length. Scoring one observation is trivial. The deployment bottleneck is JSON and database round-trips, not the model.</span></div>
+
+<h2 class="qgroup">C. Data and split</h2>
+
+<div class="qa"><span class="q">17. What is your train/test split ratio?</span><br><span class="a">There is no train/test split for the operational detector because it is unsupervised. Each reading is scored on a rolling baseline of only earlier readings: minimum 24, window 96, refit every 24. The neural comparison used a chronological 60 % train / 20 % validation / 20 % test split per station-month.</span></div>
+
+<div class="qa"><span class="q">18. Why not a random 80/20 split?</span><br><span class="a">Time-series data must be split chronologically. Random shuffling would let future readings influence the score of past readings, inflating results. The evaluation is a temporal replay with a warm-up period excluded from scoring.</span></div>
+
+<div class="qa"><span class="q">19. Which datasets did you use?</span><br><span class="a">Real historical NOAA GHCNh v1 station data (nine station-months from Chennai, Dubai, Singapore and London in 2024), live Open-Meteo model estimates for 100 Indian locations, reference-only NOAA METAR and optional IMD AWS feeds, a synthetic replay series, uploaded CSV history, and controlled synthetic perturbations.</span></div>
+
+<div class="qa"><span class="q">20. How large is the main evaluation sample?</span><br><span class="a">Chennai January 2024 has 248 complete hourly-ish observations after excluding 1,240 incomplete source rows; 24 form the warm-up and 224 are scored. Held-out station-months range from 174 to 576 matched readings.</span></div>
+
+<div class="qa"><span class="q">21. Why is humidity in the NOAA samples not fully independent?</span><br><span class="a">NOAA marks it with measurement code D: it is derived from air temperature and dew point rather than measured by an independent humidity sensor. That limits how much a humidity flag can be trusted.</span></div>
+
+<div class="qa"><span class="q">22. Why is IMD not used for scoring?</span><br><span class="a">IMD publishes mean-sea-level pressure while SkyGuard's station readings are station pressure, and IMD station identities are not mapped to the bundled network. Mixing them would corrupt the baseline, so IMD is a reference panel only.</span></div>
+
+<div class="qa"><span class="q">23. How is missing data handled?</span><br><span class="a">Incomplete or invalid rows are rejected with a named issue and never gap-filled or interpolated. The counts of excluded rows are recorded in provenance reports.</span></div>
+
+<h2 class="qgroup">D. Evaluation</h2>
+
+<div class="qa"><span class="q">24. What is your accuracy / precision / recall?</span><br><span class="a">They cannot be stated from this data, because there are no verified sensor-fault labels. The reported 30.8 % and the 27.1–54.3 % range are flag rates. With labelled data the same evaluation script computes confusion counts, precision, recall, F1, false-positive rate and event-level detection delay.</span></div>
+
+<div class="qa"><span class="q">25. How do you know the model is working without labels?</span><br><span class="a">You can measure behaviour, not correctness: flag rates, agreement between methods, stability over time, response to controlled perturbations and ramps, and reproducibility from recorded hashes. None of these proves field accuracy, and the project says so explicitly.</span></div>
+
+<div class="qa"><span class="q">26. What did the controlled perturbation experiments show?</span><br><span class="a">The decision boundary depends on station, field, time and direction. A ±4 °C ramp raised a new review flag in 18 of 19 eligible windows, and a ±6 hPa ramp in 18 of 21 and 21 of 21. Ramps also removed pre-existing control flags in several cases, so the rule is a trend comparator rather than a fixed-sensitivity detector.</span></div>
+
+<div class="qa"><span class="q">27. What does calibration do?</span><br><span class="a">It replaces global thresholds with per-station score quantiles chosen from a review budget (default 5 % warning, 1 % critical, minimum 24 scored readings). It controls operator workload; it does not turn the score into a probability.</span></div>
+
+<div class="qa"><span class="q">28. Why not promote the LSTM or autoencoder?</span><br><span class="a">They showed no defensible benefit on unlabelled data. The autoencoder flagged 40 of 50 unmodified Chennai January windows and behaved very differently elsewhere; the LSTM was quieter but inconsistent; neither offered per-field explanations. The project decision is to retain the hybrid detector until labelled evaluation supports a change.</span></div>
+
+<h2 class="qgroup">E. Engineering</h2>
+
+<div class="qa"><span class="q">29. How does the incident workflow work?</span><br><span class="a">Repeated flags for one station become a single active incident (enforced by a unique partial index). It moves through open → acknowledged → investigating → resolved; resolution records weather_event, sensor_fault, false_alarm or undetermined. Every detection and human action is appended to one ordered log and audit trail.</span></div>
+
+<div class="qa"><span class="q">30. How are notifications made reliable?</span><br><span class="a">A durable outbox stores jobs in the database; a worker locks a job while sending, retries with a delay after failure, and cancels pending escalations on acknowledgement. Delivery is at-least-once, and the limitation is documented.</span></div>
+
+<div class="qa"><span class="q">31. What security measures are implemented?</span><br><span class="a">Salted scrypt password hashes and constant-time comparison, failed-login limiting, eight-hour sessions, optional TOTP for administrators, station-scoped hashed device credentials, and an HTTPS gateway with TLS 1.2+, a single route, body limits and per-address rate limiting.</span></div>
+
+<div class="qa"><span class="q">32. How was the implementation verified?</span><br><span class="a">A Vitest suite of unit and isolated integration tests (ingestion, scoring, incidents, notifications, authentication, gateway, frontend helpers), plus TypeScript type checking and a production build in CI. The tests use temporary storage and synthetic observations; they establish that the software behaves as specified, not that a physical sensor is faulty.</span></div>
+
+<h2 class="qgroup">F. Limitations and future work</h2>
+
+<div class="qa"><span class="q">33. What are the main limitations?</span><br><span class="a">No verified fault labels; threshold portability across stations and seasons; the station-months were explored during development and are not independent holdouts; four airports are not a national network; the detector reports a decision rule's behaviour, not sensor condition.</span></div>
+
+<div class="qa"><span class="q">34. What would you do next?</span><br><span class="a">Obtain independently documented, time-aligned fault and non-fault labels with station and sensor identity; predefine station and period holdouts; report precision, recall, F1, false alarms per station-time and detection delay; then run the candidate in shadow mode with versioned thresholds and a rollback plan.</span></div>
+
+<div class="qa"><span class="q">35. If you had to name one design lesson?</span><br><span class="a">Provenance and honest uncertainty are features. A system that reports what it does not know — null confidence, source labels, flag rates instead of accuracy — is more useful to a small team than one that reports a single confident number.</span></div>
+
+<h1 class="sec"><span class="no">8</span>Limitations and future work</h1>
+<ul>
+  <li><b>No verified labels:</b> precision, recall, F1 and true false-alarm rates are unavailable; all historical figures are flag rates.</li>
+  <li><b>Not an independent holdout:</b> the saved station-months were explored during development; results are behavioural, not generalisation claims.</li>
+  <li><b>Threshold portability:</b> a global threshold produces 27.1–54.3 % flag rates; per-station calibration is needed.</li>
+  <li><b>Neural models not promoted:</b> LSTM and autoencoder remain offline experiments with no label evidence of benefit.</li>
+  <li><b>Prototype operations:</b> the scheduler runs in-process and expects one backend instance per database; sessions and scheduler status are in memory by default.</li>
+  <li><b>Not a production security posture:</b> no distributed rate limiting, key-rotation automation or intrusion detection.</li>
+</ul>
+<p><b>Next steps:</b> labelled evaluation with predefined time/station holdouts; time-of-day-aware baselining to address the hour-of-day concentration; per-station calibration with versioned, reversible thresholds; shadow-mode field validation over a real gateway.</p>
+
+<h1 class="sec"><span class="no">9</span>Quick-answer sheet</h1>
+<table>
+  <tr><th>Question</th><th>Short answer</th></tr>
+  <tr><td>Model?</td><td>Hybrid unsupervised: median/MAD profile + 64-tree Isolation Forest, fused 0.7/0.3, plus spatial agreement, drift and frozen-sensor rules. Version v1.1.0.</td></tr>
+  <tr><td>Train/test split?</td><td>None for the detector — rolling temporal baseline (min 24, window 96, refit 24). Neural experiments: chronological 60/20/20.</td></tr>
+  <tr><td>Features?</td><td>Six: T, H, P and their one-step increments.</td></tr>
+  <tr><td>Thresholds?</td><td>Warning 0.32, Critical 0.62; per-station calibration uses 5 % / 1 % review budgets.</td></tr>
+  <tr><td>Main dataset?</td><td>NOAA GHCNh v1 real historical data: 9 station-months, 4 airports, 2024; Chennai Jan = 248 rows / 224 scored.</td></tr>
+  <tr><td>Live data?</td><td>Open-Meteo model estimates for 100 Indian locations; not physical station measurements.</td></tr>
+  <tr><td>Accuracy?</td><td>Cannot be claimed without verified labels. Chennai flag rate = 30.8 %; held-out range 27.1–54.3 %.</td></tr>
+  <tr><td>Why no deep learning?</td><td>No labels to validate it; offline LSTM/AE showed no defensible benefit and no per-field explanation.</td></tr>
+  <tr><td>Main limitation?</td><td>Unlabelled data: flags are review priorities, not diagnosed sensor faults.</td></tr>
+</table>
+
+<p class="footnote">Source of record: the repository's code, <span class="mono">docs/PHASE5-EVALUATION.md</span>, <span class="mono">docs/DETECTOR-EVALUATION.md</span>, <span class="mono">reports/</span>, and the IEEE paper draft. Where the paper and current code differ (for example, live hourly context is now refreshed every 60 minutes over four days), this handbook follows the current code.</p>
+
+</body>
+</html>

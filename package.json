@@ -15,8 +15,13 @@
     "gateway:setup-local": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/setup-local-gateway.ps1",
     "migrate:history": "tsx backend/migrate-history.ts",
     "test": "vitest run --root .",
+    "lint": "tsc --noEmit",
+    "calibrate": "tsx scripts/calibrate-thresholds.ts",
+    "compact": "node scripts/compact-runtime.mjs",
+    "totp:enrol": "tsx scripts/totp-enrol.ts",
     "db:start": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/start-local-postgres.ps1",
     "db:stop": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/stop-local-postgres.ps1",
+    "retention:postgres": "node scripts/retention-postgres.mjs",
     "db:verify-backup": "node scripts/verify-local-backup.mjs"
   },
   "dependencies": {
@@ -102,13 +107,8 @@
     "vite-plugin-manus-runtime": "^0.0.58",
     "vitest": "^2.1.4"
   },
-  "packageManager": "pnpm@10.4.1+sha512.c753b6c3ad7afa13af388fa6d808035a008e30ea9993f58c6663e2bc5ff21679aa834db094987129aa4d488b86df57f7b634981b2f827cdcacc698cc0cfb88af",
-  "pnpm": {
-    "patchedDependencies": {
-      "wouter@3.7.1": "patches/wouter@3.7.1.patch"
-    },
-    "overrides": {
-      "tailwindcss>nanoid": "3.3.7"
-    }
+  "packageManager": "npm@12.2.1",
+  "engines": {
+    "node": ">=22.15"
   }
 }

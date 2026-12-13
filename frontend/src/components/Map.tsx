@@ -76,7 +76,7 @@
 
 /// <reference types="@types/google.maps" />
 
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { usePersistFn } from "@/hooks/usePersistFn";
 import { cn } from "@/lib/utils";
 
@@ -92,18 +92,22 @@ const FORGE_BASE_URL =
   "https://forge.butterfly-effect.dev";
 const MAPS_PROXY_URL = `${FORGE_BASE_URL}/v1/maps/proxy`;
 
-function loadMapScript() {
-  return new Promise(resolve => {
+function loadMapScript(timeoutMs = 10_000) {
+  return new Promise<void>((resolve, reject) => {
+    if (window.google?.maps) { resolve(); return; }
+    if (!API_KEY) { reject(new Error("the map key is not configured")); return; }
     const script = document.createElement("script");
+    const timer = window.setTimeout(
+      () => reject(new Error("the map library did not load in time")),
+      timeoutMs,
+    );
     script.src = `${MAPS_PROXY_URL}/maps/api/js?key=${API_KEY}&v=weekly&libraries=marker,places,geocoding,geometry`;
     script.async = true;
     script.crossOrigin = "anonymous";
-    script.onload = () => {
-      resolve(null);
-      script.remove(); // Clean up immediately
-    };
+    script.onload = () => { window.clearTimeout(timer); resolve(); };
     script.onerror = () => {
-      console.error("Failed to load Google Maps script");
+      window.clearTimeout(timer);
+      reject(new Error("the map library could not be loaded"));
     };
     document.head.appendChild(script);
   });
@@ -124,6 +128,8 @@ export function MapView({
 }: MapViewProps) {
   const mapContainer = useRef<HTMLDivElement>(null);
   const map = useRef<google.maps.Map | null>(null);
+  const [error, setError] = useState("");
+  const [attempt, setAttempt] = useState(0);
 
   const init = usePersistFn(async () => {
     await loadMapScript();
@@ -146,10 +152,25 @@ export function MapView({
   });
 
   useEffect(() => {
-    init();
-  }, [init]);
+    let cancelled = false;
+    setError("");
+    init().catch((reason) => {
+      if (!cancelled) setError(reason instanceof Error ? reason.message : "the map could not be loaded");
+    });
+    return () => { cancelled = true; };
+  }, [init, attempt]);
 
   return (
-    <div ref={mapContainer} className={cn("w-full h-[500px]", className)} />
+    <div className={cn("relative w-full h-[500px]", className)}>
+      <div ref={mapContainer} className="h-full w-full" />
+      {error && (
+        <div role="alert" className="absolute inset-0 grid place-items-center gap-2 bg-slate-900/85 p-6 text-center text-sm text-slate-200">
+          <p>Map unavailable: {error}. Station data is still available in the tables below.</p>
+          <button type="button" className="rounded border border-slate-500 px-3 py-1" onClick={() => setAttempt((value) => value + 1)}>
+            Retry map
+          </button>
+        </div>
+      )}
+    </div>
   );
 }

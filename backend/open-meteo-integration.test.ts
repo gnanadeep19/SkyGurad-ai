@@ -48,4 +48,17 @@ describe("isolated Open-Meteo source behavior", () => {
     await mode("fail_second"); const cached = await (await api("/api/realtime")).json(); expect(cached).toMatchObject({ source: "open-meteo", source_label: "Open-Meteo (cached)", source_stale: true });
     expect(await fs.readFile(path.join(root, "observation-events.jsonl"), "utf8")).toBe(eventsBefore);
   }, 20000);
+
+  it.each([
+    { failure: "retry_transport", temperature: 26 },
+    { failure: "retry_service", temperature: 27 },
+  ])("returns fresh weather after a transient second-batch failure ($failure)", async ({ failure, temperature }) => {
+    await mode(failure);
+    const response = await api("/api/realtime");
+    expect(response.status).toBe(200);
+    const recovered = await response.json();
+    expect(recovered).toMatchObject({ source: "open-meteo", source_label: "Open-Meteo", source_stale: false });
+    expect(recovered.stations).toHaveLength(21);
+    expect(recovered.stations.every((station: { temperature: number }) => station.temperature === temperature)).toBe(true);
+  });
 });

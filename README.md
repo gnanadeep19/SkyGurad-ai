@@ -34,7 +34,7 @@ See [Railway deployment preparation](docs/RAILWAY-DEPLOYMENT.md) for hosted stor
 
 On first startup, the backend prints a one-time setup code in its terminal. Open the dashboard, enter that code, and create the first administrator account. The code changes if the backend restarts before setup is completed.
 
-Select the role assigned to your account when signing in. Administrators can manage team accounts and detection thresholds. Operators can monitor stations, review anomalies, and analyze datasets. Accounts are stored in `data/runtime/users.json` with salted password hashes; sessions expire after eight hours and are cleared when the backend restarts. Protect the account file and include it in secure backups if accounts must be retained.
+Select the role assigned to your account when signing in. Administrators can manage team accounts and detection thresholds. Operators can monitor stations, review anomalies, and analyze datasets. Accounts are stored in `data/runtime/users.json` with salted password hashes; sessions expire after eight hours and, by default, are held in memory and cleared when the backend restarts. Set `SKYGUARD_PERSIST_SESSIONS=1` to persist hashed sessions to `data/runtime/sessions.json` (mode 0600). Protect the account file and include it in secure backups if accounts must be retained.
 
 This local account system is intended for the prototype. For a public deployment, use HTTPS, protect the setup code and account storage, and terminate TLS at a trusted reverse proxy and set `SKYGUARD_TRUST_PROXY=1` only when direct access to the backend is blocked. Review authentication and session storage before production use.
 
@@ -42,7 +42,15 @@ This local account system is intended for the prototype. For a public deployment
 
 SkyGuard uses Open-Meteo at the bundled 100 locations. These are model-based weather estimates, not physical sensor measurements; they cannot establish that a station sensor is faulty. The optional IMD reference is separate from detection: see [IMD setup](docs/IMD-REFERENCE.md). The former `IMD_AWS_API_URL`/`IMD_API_TOKEN` automatic detector switch is no longer used because the documented IMD pressure is mean sea-level pressure and IMD station identities have not been mapped to the bundled network.
 
-The backend collects and scores data at startup and then every 15 minutes even when no dashboard is open. Configure `SKYGUARD_INGEST_INTERVAL_MINUTES` (1–1440) or disable the background scheduler with `SKYGUARD_BACKGROUND_INGESTION=0`. Only one backend process should run this local scheduler for a database. If a source fails, cached readings are marked stale; without cached readings the background job reports failure instead of generating replay observations. The dashboard may still show its clearly labeled replay fallback. Scheduler status is in memory and resets on restart.
+The backend collects and scores data at startup and then every 15 minutes even when no dashboard is open. Configure `SKYGUARD_INGEST_INTERVAL_MINUTES` (1–1440) or disable the background scheduler with `SKYGUARD_BACKGROUND_INGESTION=0`. Current readings are fetched each cycle, while the hourly history used for baselines is refreshed every 60 minutes by default (`SKYGUARD_HOURLY_REFRESH_MINUTES`, 1–1440); it covers four days, which is the detector's 96-reading window. Only one backend process should run this local scheduler for a database. If a source fails, cached readings are marked stale; without cached readings the background job reports failure instead of generating replay observations. The dashboard may still show its clearly labeled replay fallback. Scheduler status is in memory and resets on restart.
+
+## Evaluation, calibration and operations
+
+- `npm run calibrate` derives per-station thresholds from a review budget; see [operations](docs/OPERATIONS.md).
+- `npm run compact -- --days=30` compacts file-storage JSONL history.
+- `npm run totp:enrol` prints an administrator TOTP secret and enrolment URI.
+- Label acquisition and event-level delay metrics are documented in [verified fault labels](docs/LABEL-ACQUISITION.md).
+- CI runs typecheck, tests and build on every push (`.github/workflows/ci.yml`).
 
 ## Main API endpoints
 
@@ -69,6 +77,8 @@ The backend collects and scores data at startup and then every 15 minutes even w
 - `GET /api/history?hours=24` — stored observations
 - `GET /api/config` — detector configuration
 - `POST /api/config` — update detector thresholds
+- `GET /api/calibration` — per-station thresholds loaded from the calibration file
+- `GET /api/metrics` — administrator-only request, ingestion and queue metrics
 - `POST /api/analyze` — analyze a CSV dataset
 - `npm run gateway` — local-by-default HTTPS device gateway; see [setup](docs/HTTPS-GATEWAY.md)
 - `node scripts/evaluate-detector.mjs <csv>` — isolated historical evaluation; see [evaluation](docs/DETECTOR-EVALUATION.md)

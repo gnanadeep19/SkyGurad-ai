@@ -200,7 +200,7 @@ describe("Phase 1 API persistence", () => {
     const incident=initial.incidents.find((item:any)=>item.station_id === "SYNTHETIC-MONITOR" && item.status === "open");
     expect(incident).toBeTruthy();
     expect(incident.details.recommended_action).toMatch(/Verify.*independent.*Consider sensor inspection/);
-    expect(incident.details.detector_evidence).toMatchObject({model_version:"v1.0.0",warning_threshold:expect.any(Number),critical_threshold:expect.any(Number),baseline_samples:expect.any(Number),baseline_center:{temperature:expect.any(Number),humidity:expect.any(Number),pressure:expect.any(Number)},previous:{timestamp:expect.any(String),temperature:24,humidity:60,pressure:1003}});
+    expect(incident.details.detector_evidence).toMatchObject({model_version:"v1.1.0",warning_threshold:expect.any(Number),critical_threshold:expect.any(Number),baseline_samples:expect.any(Number),baseline_center:{temperature:expect.any(Number),humidity:expect.any(Number),pressure:expect.any(Number)},previous:{timestamp:expect.any(String),temperature:24,humidity:60,pressure:1003}});
     expect(Date.parse(incident.details.detector_evidence.previous.timestamp)).toBeLessThan(Date.parse(incident.details.timestamp));
     const adminCookie=cookie;
     const operator=await request("/api/auth/login",{username:"station-operator",password,role:"operator"}); cookie=operator.headers.get("set-cookie")!.split(";")[0];
@@ -231,7 +231,7 @@ describe("Phase 1 API persistence", () => {
     const analytics=await analyticsResponse.json(); expect(analytics.total).toBe(2); expect(analytics.bySensor.temperature).toBe(2); expect(analytics.byStation).toEqual([{station_id:"SYNTHETIC-MONITOR",count:2}]);
     query.set("status","resolved"); expect((await (await request(`/api/analytics/incidents?${query}`)).json()).total).toBe(1);
     query.delete("status");
-    const snapshots=await (await request(`/api/analytics/alerts?${query}`)).json(); expect(snapshots.total).toBe(2); expect(snapshots.alerts.every((item:any)=>item.source === "station-api" && item.details.detector_evidence.model_version === "v1.0.0")).toBe(true);
+    const snapshots=await (await request(`/api/analytics/alerts?${query}`)).json(); expect(snapshots.total).toBe(2); expect(snapshots.alerts.every((item:any)=>item.source === "station-api" && item.details.detector_evidence.model_version === "v1.1.0")).toBe(true);
     query.set("offset","invalid"); expect((await request(`/api/analytics/incidents?${query}`)).status).toBe(400);
     expect((await fetch(`${base}/api/analytics/incidents?${query}`)).status).toBe(401);
   },20000);

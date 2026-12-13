@@ -1,11 +1,11 @@
-"""Slides 1-12: title, agenda, and Member 1 / Member 2 openings."""
+"""Slides 1-13: title, agenda, and Member 1 / Member 2 openings."""
 from pptx.enum.shapes import MSO_SHAPE
 from pptx.enum.text import MSO_ANCHOR, PP_ALIGN
 from pptx.util import Inches
 
-from deck_lib import (AMBER, CARD, GREY, INK, MONO, NAVY, PALE_TEAL, RGB_DARK,
-                      RGB_LIGHT, RGB_MID, RGB_RED, RGB_RULE, TEAL, WHITE, bullets,
-                      header, label, notes, rect, stat, table, text)
+from deck_lib import (AMBER, CARD, GREY, GRID, INK, MONO, NAVY, PALE_TEAL,
+                      RGB_DARK, RGB_LIGHT, RGB_MID, RGB_RED, RGB_RULE, TEAL, WHITE,
+                      bullets, header, label, notes, rect, stat, table, text)
 
 M1, M2, M3 = "Member 1", "Member 2", "Member 3"
 
@@ -297,7 +297,7 @@ def slide_features(prs, n):
     bullets(s, 0.65, 3.48, 5.85, 3.0, [
         ("Why increments:: they make a step change visible without declaring a station's climate anomalous.", 0),
         ("Leh at \u22125 \u00b0C is normal:: a jump of 8 \u00b0C in one reading is not.", 0),
-        ("Profile:: 24 to 96 prior readings, refitted every 24 readings so the baseline follows seasonal drift.", 0),
+        ("Profile:: the most recent 96 readings; CSV replay refits every 24, live profiles rebuild on each fetch.", 0),
     ], size=13.5, gap=10)
     bullets(s, 6.80, 3.48, 5.85, 3.0, [
         ("Bounded cost:: the refit depends on the window, never on total history length.", 0),
@@ -342,7 +342,7 @@ def slide_forest(prs, n):
     s = prs.slides.add_slide(prs.slide_layouts[6])
     header(s, "PART 2  \u00b7  ISOLATION FOREST", "Random partitions, reproducible by seed",
            M2, n)
-    for i, (v, c) in enumerate([("64", "trees per profile"), ("128", "vectors per subsample"),
+    for i, (v, c) in enumerate([("64", "trees per profile"), ("96", "vectors per subsample"),
                                 ("6", "features per vector")]):
         stat(s, 0.65 + i * 2.05, 1.72, 2.00, 1.20, v, c, color=NAVY if i != 1 else TEAL)
     bullets(s, 0.65, 3.15, 5.95, 3.2, [

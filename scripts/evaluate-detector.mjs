@@ -27,18 +27,49 @@ export function summarizeEvaluation(report, rows) {
   }
   if (Array.from(duplicates).some(key => labels.has(key))) throw new Error("Duplicate labeled station timestamps are not supported.");
   const confusion = { true_positive: 0, false_positive: 0, true_negative: 0, false_negative: 0 };
+  const scoredPairs = [];
   let scoredLabels = 0;
   for (const point of report.series) {
     const label = labels.get(`${point.station_id}\0${point.timestamp}`);
     if (label === undefined || point.anomaly_score === null) continue;
     scoredLabels++;
     const predicted = point.status === "Warning" || point.status === "Critical";
+    scoredPairs.push({ label, predicted });
     if (predicted && label === 1) confusion.true_positive++;
     else if (predicted) confusion.false_positive++;
     else if (label === 1) confusion.false_negative++;
     else confusion.true_negative++;
   }
   const ratio = (numerator, denominator) => denominator ? Number((numerator / denominator).toFixed(4)) : null;
+  const labelledSeries = new Map();
+  for (const point of report.series) {
+    const label = labels.get(`${point.station_id}\0${point.timestamp}`);
+    if (label === undefined) continue;
+    const time = Date.parse(point.timestamp);
+    if (!Number.isFinite(time)) continue;
+    const list = labelledSeries.get(point.station_id) ?? [];
+    list.push({ time, label, flagged: point.status === "Warning" || point.status === "Critical" });
+    labelledSeries.set(point.station_id, list);
+  }
+  const delays = [];
+  let events = 0, missed = 0;
+  for (const points of labelledSeries.values()) {
+    points.sort((a, b) => a.time - b.time);
+    let index = 0;
+    while (index < points.length) {
+      if (points[index].label !== 1) { index++; continue; }
+      const start = points[index].time;
+      while (index < points.length && points[index].label === 1) index++;
+      events++;
+      const detection = points.find((point) => point.flagged && point.time >= start && point.time <= start + 24 * 3600_000);
+      if (detection) delays.push((detection.time - start) / 3600_000);
+      else missed++;
+    }
+  }
+  const sortedDelays = [...delays].sort((a, b) => a - b);
+  const medianDelay = sortedDelays.length
+    ? (sortedDelays[Math.floor((sortedDelays.length - 1) / 2)] + sortedDelays[Math.floor(sortedDelays.length / 2)]) / 2
+    : null;
   const hourly = new Map();
   const byStation = new Map();
   for (const point of report.series) {
@@ -60,13 +91,61 @@ export function summarizeEvaluation(report, rows) {
   }
   gaps.sort((a, b) => a - b);
   const medianGap = gaps.length ? (gaps[Math.floor((gaps.length - 1) / 2)] + gaps[Math.floor(gaps.length / 2)]) / 2 : null;
+  const percentile = (sorted, q) => {
+    const position = (sorted.length - 1) * q;
+    const lower = Math.floor(position), upper = Math.ceil(position);
+    return lower === upper ? sorted[lower] : sorted[lower] + (sorted[upper] - sorted[lower]) * (position - lower);
+  };
+  const bootstrap = (() => {
+    if (!scoredPairs.length) return null;
+    let seed = 20240101;
+    const random = () => { seed = (1664525 * seed + 1013904223) >>> 0; return seed / 4294967296; };
+    const values = { precision: [], recall: [], f1: [] };
+    for (let iteration = 0; iteration < 500; iteration++) {
+      let tp = 0, fp = 0, tn = 0, fn = 0;
+      for (let index = 0; index < scoredPairs.length; index++) {
+        const pair = scoredPairs[Math.floor(random() * scoredPairs.length)];
+        if (pair.predicted && pair.label === 1) tp++;
+        else if (pair.predicted) fp++;
+        else if (pair.label === 1) fn++;
+        else tn++;
+      }
+      if (tp + fp) values.precision.push(tp / (tp + fp));
+      if (tp + fn) values.recall.push(tp / (tp + fn));
+      if (2 * tp + fp + fn) values.f1.push((2 * tp) / (2 * tp + fp + fn));
+    }
+    const interval = (list) => {
+      if (!list.length) return null;
+      const sorted = [...list].sort((a, b) => a - b);
+      return [Number(percentile(sorted, 0.025).toFixed(4)), Number(percentile(sorted, 0.975).toFixed(4))];
+    };
+    return { method: "percentile bootstrap", resamples: 500, precision: interval(values.precision), recall: interval(values.recall), f1: interval(values.f1) };
+  })();
+  const burdenByStation = new Map();
+  for (const point of report.series) {
+    if (point.anomaly_score === null) continue;
+    const time = Date.parse(point.timestamp);
+    if (!Number.isFinite(time)) continue;
+    const entry = burdenByStation.get(point.station_id) ?? { scored: 0, flagged: 0, first: time, last: time };
+    entry.scored++;
+    if (point.status === "Warning" || point.status === "Critical") entry.flagged++;
+    entry.first = Math.min(entry.first, time);
+    entry.last = Math.max(entry.last, time);
+    burdenByStation.set(point.station_id, entry);
+  }
+  const flagBurden = Array.from(burdenByStation, ([station_id, value]) => {
+    const days = Math.max((value.last - value.first) / 3_600_000 / 24, 1 / 24);
+    return { station_id, scored: value.scored, flagged: value.flagged, flags_per_week: Number(((value.flagged / days) * 7).toFixed(2)) };
+  }).sort((a, b) => b.flags_per_week - a.flags_per_week);
   return {
+    model_version: report.model_version ?? null,
     rows: report.rows, unique_observations: report.unique_observations, period: report.period,
     historical_summary: report.historical_summary, thresholds: report.thresholds,
     flagged_fraction_of_scored: ratio(report.historical_summary.warning + report.historical_summary.critical, report.historical_summary.scored),
     utc_hour_breakdown: Array.from(hourly.values()).sort((a, b) => a.hour_utc - b.hour_utc).map(group => ({ ...group, flagged_fraction: ratio(group.flagged, group.scored) })),
     observation_spacing_hours: { pairs: gaps.length, median: medianGap, maximum: gaps.length ? gaps[gaps.length - 1] : null },
-    labeled_evaluation: scoredLabels ? { labeled_rows: labels.size, scored_labeled_rows: scoredLabels, confusion, precision: ratio(confusion.true_positive, confusion.true_positive + confusion.false_positive), recall: ratio(confusion.true_positive, confusion.true_positive + confusion.false_negative), accuracy: ratio(confusion.true_positive + confusion.true_negative, scoredLabels), false_positive_rate: ratio(confusion.false_positive, confusion.false_positive + confusion.true_negative), f1: ratio(2 * confusion.true_positive, 2 * confusion.true_positive + confusion.false_positive + confusion.false_negative) } : null,
+    labeled_evaluation: scoredLabels ? { labeled_rows: labels.size, scored_labeled_rows: scoredLabels, confusion, precision: ratio(confusion.true_positive, confusion.true_positive + confusion.false_positive), recall: ratio(confusion.true_positive, confusion.true_positive + confusion.false_negative), accuracy: ratio(confusion.true_positive + confusion.true_negative, scoredLabels), false_positive_rate: ratio(confusion.false_positive, confusion.false_positive + confusion.true_negative), f1: ratio(2 * confusion.true_positive, 2 * confusion.true_positive + confusion.false_positive + confusion.false_negative), event_detection_delay: { events, detected: delays.length, missed, median_hours: medianDelay === null ? null : Number(medianDelay.toFixed(2)), max_hours: sortedDelays.length ? Number(sortedDelays[sortedDelays.length - 1].toFixed(2)) : null, window_hours: 24 }, confidence_intervals: bootstrap } : null,
+    flag_burden: flagBurden,
     notes: ["Rolling evaluation scores each observation using earlier observations only; it is not an independent deployment validation.", "Flagged observations are not confirmed sensor faults.", "Hourly groups use UTC; flag frequency and gaps do not establish a cause or a sensor fault.", labelColumn ? "Metrics depend on the supplied fault labels; blank, invalid, or baseline-unscored rows are not scored." : "No fault labels were supplied; false-positive rate, precision and recall cannot be determined."]
   };
 }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { sustainedSignals } from "./sustained-monitoring.js";
-import { makeDriftDemo, simulateDrift } from "../frontend/src/lib/drift.js";
+import { makeDriftDemo, simulateDrift } from "../shared/drift.js";
 
 describe("station sustained-change review", () => {
   it("flags a sufficiently long flat series but not sparse or short data", () => {

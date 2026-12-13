@@ -3,6 +3,7 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
 import type { Express, Request, Response, NextFunction } from "express";
+import { verifyTotp } from "./totp.js";
 
 const scrypt = promisify(scryptCallback);
 type Role = "administrator" | "operator";
@@ -17,6 +18,9 @@ export async function installAuth(app: Express, defaultPath: string, recordAudit
   const audit = async (actor: string, action: string, details: Record<string, unknown>) => { try { await recordAudit?.(actor, action, details); } catch { console.error("Unable to record account audit event."); } };
   const usersPath = path.resolve(process.env.SKYGUARD_USERS_FILE || defaultPath);
   const sessions = new Map<string, Session>();
+  const sessionsPath = path.join(path.dirname(usersPath), "sessions.json");
+  const persistSessions = process.env.SKYGUARD_PERSIST_SESSIONS === "1";
+  const totpSecret = process.env.SKYGUARD_TOTP_SECRET?.trim() || null;
   const attempts = new Map<string, { count: number; expires: number }>();
   let setupCode: string | null = null;
   let mutationQueue: Promise<unknown> = Promise.resolve();
@@ -50,7 +54,37 @@ export async function installAuth(app: Express, defaultPath: string, recordAudit
     const salt = randomBytes(16).toString("hex");
     return { id: randomBytes(16).toString("hex"), username, role, active: true, salt, passwordHash: await hashPassword(password, salt), createdAt: new Date().toISOString() };
   };
-  const revoke = (userId: string) => { sessions.forEach((session, key) => { if (session.userId === userId) sessions.delete(key); }); };
+  const readSessions = async () => {
+    if (!persistSessions) return;
+    try {
+      const parsed = JSON.parse(await fs.readFile(sessionsPath, "utf8"));
+      if (!Array.isArray(parsed)) return;
+      const now = Date.now();
+      for (const entry of parsed) {
+        if (!Array.isArray(entry) || entry.length !== 2) continue;
+        const [key, session] = entry;
+        if (typeof key !== "string" || !session || typeof session.userId !== "string" || !Number.isFinite(session.expires) || session.expires <= now) continue;
+        sessions.set(key, { userId: session.userId, expires: session.expires });
+      }
+    } catch (error: any) {
+      if (error?.code !== "ENOENT") console.warn("Unable to read persisted sessions.");
+    }
+  };
+  const saveSessions = async () => {
+    if (!persistSessions) return;
+    try {
+      await fs.mkdir(path.dirname(sessionsPath), { recursive: true });
+      const temporary = `${sessionsPath}.${randomBytes(8).toString("hex")}.tmp`;
+      const now = Date.now();
+      const rows = Array.from(sessions.entries()).filter(([, session]) => session.expires > now);
+      await fs.writeFile(temporary, JSON.stringify(rows), { mode: 0o600, flag: "wx" });
+      await fs.rename(temporary, sessionsPath);
+    } catch { console.warn("Unable to persist sessions."); }
+  };
+  const revoke = async (userId: string) => {
+    sessions.forEach((session, key) => { if (session.userId === userId) sessions.delete(key); });
+    await saveSessions();
+  };
   const limit = (req: Request, res: Response, next: NextFunction) => {
     const key = req.ip ?? req.socket.remoteAddress ?? "unknown";
     const now = Date.now();
@@ -60,10 +94,11 @@ export async function installAuth(app: Express, defaultPath: string, recordAudit
     next();
   };
   const cookieOptions = (req: Request) => ({ httpOnly: true, sameSite: "strict" as const, secure: req.secure, path: "/", maxAge: sessionLifetime });
-  const setSession = (req: Request, res: Response, user: User) => {
+  const setSession = async (req: Request, res: Response, user: User) => {
     const token = randomBytes(32).toString("hex");
     sessions.set(digest(token), { userId: user.id, expires: Date.now() + sessionLifetime });
     res.cookie(sessionCookie, token, cookieOptions(req));
+    await saveSessions();
   };
   const getSession = (req: Request) => {
     const cookie = req.headers.cookie?.split(";").map((entry) => entry.trim()).find((entry) => entry.startsWith(`${sessionCookie}=`));
@@ -74,6 +109,7 @@ export async function installAuth(app: Express, defaultPath: string, recordAudit
     if (session.expires <= Date.now()) { sessions.delete(key); return null; }
     return session;
   };
+  await readSessions();
   const users = await readUsers();
   if (!users.length) {
     setupCode = randomBytes(18).toString("hex");
@@ -89,7 +125,7 @@ export async function installAuth(app: Express, defaultPath: string, recordAudit
     next();
   });
   app.get("/api/auth/status", async (_req, res) => {
-    try { res.setHeader("Cache-Control", "no-store"); res.json({ setupRequired: (await readUsers()).length === 0 }); }
+    try { res.setHeader("Cache-Control", "no-store"); res.json({ setupRequired: (await readUsers()).length === 0, totpRequired: Boolean(totpSecret) }); }
     catch { res.status(500).json({ error: "Unable to read account configuration." }); }
   });
   app.post("/api/auth/setup", limit, async (req, res) => {
@@ -105,20 +141,21 @@ export async function installAuth(app: Express, defaultPath: string, recordAudit
       });
       if (!user) return res.status(409).json({ error: "Administrator setup has already been completed." });
       await audit(user.id, "user.setup", { target_id: user.id, role: user.role });
-      setSession(req, res, user); res.status(201).json({ user: publicUser(user) });
+      await setSession(req, res, user); res.status(201).json({ user: publicUser(user) });
     } catch { res.status(500).json({ error: "Unable to create administrator account." }); }
   });
   app.post("/api/auth/login", limit, async (req, res) => {
     try {
-      const { username, password, role } = req.body ?? {};
+      const { username, password, role, totp } = req.body ?? {};
       if (typeof username !== "string" || typeof password !== "string" || password.length > 256) return res.status(401).json({ error: "Invalid username, password, or role." });
       const user = (await readUsers()).find((entry) => entry.username.toLowerCase() === username.trim().toLowerCase());
       const salt = user?.salt ?? "00000000000000000000000000000000";
       const hash = Buffer.from(await hashPassword(password, salt), "hex");
       const expected = user ? Buffer.from(user.passwordHash, "hex") : Buffer.alloc(64);
       if (!user?.active || expected.length !== hash.length || !timingSafeEqual(hash, expected) || user.role !== role) return res.status(401).json({ error: "Invalid username or password." });
+      if (user.role === "administrator" && totpSecret && !verifyTotp(totpSecret, totp)) return res.status(401).json({ error: "Invalid authenticator code." });
       await audit(user.id, "user.login", {});
-      setSession(req, res, user); res.json({ user: publicUser(user) });
+      await setSession(req, res, user); res.json({ user: publicUser(user) });
     } catch { res.status(500).json({ error: "Unable to sign in." }); }
   });
   app.use("/api", async (req, res, next) => {
@@ -133,7 +170,7 @@ export async function installAuth(app: Express, defaultPath: string, recordAudit
   const administrator = (_req: Request, res: Response, next: NextFunction) => res.locals.user.role === "administrator" ? next() : res.status(403).json({ error: "Administrator access required." });
   app.get("/api/auth/me", (_req, res) => { res.setHeader("Cache-Control", "no-store"); res.json({ user: publicUser(res.locals.user) }); });
   app.get("/api/incident-assignees", async (_req, res) => { try { res.json({ users: (await readUsers()).filter(user => user.active).map(({id,username,role}) => ({id,username,role})) }); } catch { res.status(500).json({ error: "Unable to load incident assignees." }); } });
-  app.post("/api/auth/logout", async (req, res) => { const session = getSession(req); if (session) { await audit(session.userId, "user.logout", {}); revoke(session.userId); } res.clearCookie(sessionCookie, { ...cookieOptions(req), maxAge: undefined }); res.json({ ok: true }); });
+  app.post("/api/auth/logout", async (req, res) => { const session = getSession(req); if (session) { await audit(session.userId, "user.logout", {}); await revoke(session.userId); } res.clearCookie(sessionCookie, { ...cookieOptions(req), maxAge: undefined }); res.json({ ok: true }); });
   app.get("/api/users", administrator, async (_req, res) => { try { res.setHeader("Cache-Control", "no-store"); res.json({ users: (await readUsers()).map(publicUser) }); } catch { res.status(500).json({ error: "Unable to load users." }); } });
   app.post("/api/users", administrator, async (req, res) => {
     const { username, password, role } = req.body ?? {};
@@ -157,7 +194,7 @@ export async function installAuth(app: Express, defaultPath: string, recordAudit
         if (role !== undefined) user.role = role;
         if (active !== undefined) user.active = active;
         if (password !== undefined) { user.salt = randomBytes(16).toString("hex"); user.passwordHash = await hashPassword(password, user.salt); }
-        await saveUsers(list); if (role !== undefined || active !== undefined || password !== undefined) revoke(user.id);
+        await saveUsers(list); if (role !== undefined || active !== undefined || password !== undefined) await revoke(user.id);
         return { user: publicUser(user) };
       });
       if (result.error) return res.status(result.status!).json({ error: result.error });

@@ -21,6 +21,11 @@ describe("historical evaluation summary", () => {
     const result = summarizeEvaluation(report, rows).labeled_evaluation;
     expect(result).toMatchObject({ labeled_rows: 5, scored_labeled_rows: 4, confusion: { true_positive: 1, false_positive: 1, true_negative: 1, false_negative: 1 }, precision: .5, recall: .5, accuracy: .5, false_positive_rate: .5, f1: .5 });
   });
+  it("reports event-level detection delay without inventing detections", () => {
+    const rows = times.map((timestamp, index) => ({ station_id: "A", timestamp, fault_label: ["1", "1", "0", "0", "1"][index] }));
+    const result = summarizeEvaluation(report, rows).labeled_evaluation;
+    expect(result.event_detection_delay).toMatchObject({ events: 2, detected: 1, missed: 1, median_hours: 1, max_hours: 1, window_hours: 24 });
+  });
   it("rejects ambiguous labels and accepts blank labels", () => {
     expect(() => summarizeEvaluation(report, [{ station_id: "A", timestamp: times[0], fault_label: "yes" }])).toThrow();
     expect(() => summarizeEvaluation(report, [{ station_id: "A", timestamp: times[0], fault_label: "1" }, { station_id: "A", timestamp: times[0], fault_label: "" }])).toThrow(/Duplicate/);

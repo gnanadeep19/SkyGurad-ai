@@ -1,7 +1,10 @@
 ﻿data/runtime/users.json
 data/runtime/users.json.*.tmp
+data/runtime/sessions.json
+data/runtime/sessions.json.*.tmp
 data/runtime/device-credentials.json
 data/runtime/device-credentials.json.*.tmp
+data/runtime/detector-calibration.json
 node_modules/
 dist/
 data/runtime/observation-events.jsonl

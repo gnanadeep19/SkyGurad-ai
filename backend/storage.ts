@@ -3,6 +3,7 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { Pool, type PoolClient } from "pg";
 import { validateObservation, type ValidationLimits, type ObservationEvent, type SourceMode, type StoredRow } from "./observations.js";
+import { MODEL_VERSION } from "./model-version.js";
 import type { StationActivity } from "./station-freshness.js";
 
 export type DetectorSettings = { warning_score: number; critical_score: number; regional_fraction: number };
@@ -70,7 +71,7 @@ export class PostgresStorage implements Storage {
   async initialize(schema: string) { await this.pool.query(schema); }
   async seedStations(stations: StationSeed[]) {
     const client = await this.pool.connect();
-    try { await client.query("BEGIN"); for (const station of stations) await client.query("INSERT INTO stations(station_id,station_name,latitude,longitude,state,region) VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT(station_id) DO UPDATE SET station_name=EXCLUDED.station_name,latitude=EXCLUDED.latitude,longitude=EXCLUDED.longitude,state=EXCLUDED.state,region=EXCLUDED.region,updated_at=now()", [station.station_id,station.station_name,station.latitude,station.longitude,station.state,station.region]); await client.query("COMMIT"); } catch (error) { await client.query("ROLLBACK"); throw error; } finally { client.release(); }
+    try { await client.query("BEGIN"); for (const station of stations) { await client.query("INSERT INTO stations(station_id,station_name,latitude,longitude,state,region) VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT(station_id) DO UPDATE SET station_name=EXCLUDED.station_name,latitude=EXCLUDED.latitude,longitude=EXCLUDED.longitude,state=EXCLUDED.state,region=EXCLUDED.region,updated_at=now()", [station.station_id,station.station_name,station.latitude,station.longitude,station.state,station.region]); for (const [type,unit] of [["temperature","°C"],["humidity","%"],["pressure","hPa"]]) await client.query("INSERT INTO sensors(sensor_id,station_id,sensor_type,unit) VALUES ($1,$2,$3,$4) ON CONFLICT(sensor_id) DO NOTHING", [`${station.station_id}:${type}`, station.station_id, type, unit]); } await client.query("COMMIT"); } catch (error) { await client.query("ROLLBACK"); throw error; } finally { client.release(); }
   }
   async auditEvent(actor: string, action: string, details: Record<string, unknown>) { await this.pool.query("INSERT INTO audit_events(actor_id,action,details) VALUES ($1,$2,$3::jsonb)", [actor,action,JSON.stringify(details)]); }
   async alertHistory(stationId?: string, source?: SourceMode) { const result = await this.pool.query("SELECT id::text,station_id,source,status,severity,opened_at,details FROM alerts WHERE ($1::text IS NULL OR station_id=$1) AND ($2::text IS NULL OR source=$2) ORDER BY opened_at DESC,id DESC LIMIT 200", [stationId ?? null, source ?? null]); return result.rows; }
@@ -161,9 +162,9 @@ export class PostgresStorage implements Storage {
     const client=await this.pool.connect();
     try {
       await client.query("BEGIN");
-      await client.query("INSERT INTO model_versions(version,name) VALUES ('v1.0.0','SkyGuard anomaly detector') ON CONFLICT(version) DO NOTHING");
+      await client.query(`INSERT INTO model_versions(version,name) VALUES ('${MODEL_VERSION}','SkyGuard anomaly detector') ON CONFLICT(version) DO NOTHING`);
       for(const result of results) {
-        await client.query("INSERT INTO anomaly_results(observation_id,model_version,score,status,health,confidence,details) SELECT id,'v1.0.0',$4,$5,$6,$7,$8::jsonb FROM observations WHERE source=$1 AND station_id=$2 AND observed_at=$3 ON CONFLICT(observation_id,model_version) DO NOTHING",[source,result.station_id,result.timestamp,result.anomaly_score,result.status,result.health,result.confidence,JSON.stringify(result)]);
+        await client.query(`INSERT INTO anomaly_results(observation_id,model_version,score,status,health,confidence,details) SELECT id,'${MODEL_VERSION}',$4,$5,$6,$7,$8::jsonb FROM observations WHERE source=$1 AND station_id=$2 AND observed_at=$3 ON CONFLICT(observation_id,model_version) DO NOTHING`,[source,result.station_id,result.timestamp,result.anomaly_score,result.status,result.health,result.confidence,JSON.stringify(result)]);
         if (source === "station-api") await client.query("UPDATE observations SET detection_state='complete' WHERE source=$1 AND station_id=$2 AND observed_at=$3 AND detection_state='pending'", [source,result.station_id,result.timestamp]);
         if (result.status !== "Warning" && result.status !== "Critical") continue;
         const event=await client.query("INSERT INTO alerts(observation_id,station_id,source,status,severity,opened_at,updated_at,details) SELECT id,station_id,source,'detected',$4,observed_at,now(),$5::jsonb FROM observations WHERE source=$1 AND station_id=$2 AND observed_at=$3 ON CONFLICT(observation_id) DO NOTHING RETURNING id", [source,result.station_id,result.timestamp,result.status,JSON.stringify(result)]);
@@ -370,10 +371,10 @@ export class FileStorage implements Storage {
     const resultPath=path.join(this.directory,"anomaly-results.jsonl"), alertPath=path.join(this.directory,"alerts.jsonl");
     const keys=new Set<string>(); for(const line of await this.lines(resultPath)) { try { const row=JSON.parse(line); keys.add(`${row.source}|${row.station_id}|${row.timestamp}|${row.model_version}`); } catch {} }
     const knownAlerts=new Map<string,any>(); for(const line of await this.lines(alertPath)) { try { const row=JSON.parse(line); knownAlerts.set(`${row.source}|${row.station_id}|${row.opened_at}`,row); } catch {} }
-    const fresh=results.filter((result)=>{ const key=`${source}|${result.station_id}|${result.timestamp}|v1.0.0`; if(keys.has(key)) return false; keys.add(key); return true; });
+    const fresh=results.filter((result)=>{ const key=`${source}|${result.station_id}|${result.timestamp}|${MODEL_VERSION}`; if(keys.has(key)) return false; keys.add(key); return true; });
     const alerts=results.filter((result)=>result.status === "Warning" || result.status === "Critical" || knownAlerts.has(`${source}|${result.station_id}|${result.timestamp}`)).map((result)=>({source,station_id:result.station_id,status:"detected",severity:result.status,opened_at:result.timestamp,details:result}));
     const newAlerts=alerts.filter(alert=>!knownAlerts.has(`${source}|${alert.station_id}|${alert.opened_at}`));
-    if(fresh.length) await fs.appendFile(resultPath,fresh.map((result)=>JSON.stringify({source,model_version:"v1.0.0",recorded_at:new Date().toISOString(),...result})).join("\n")+"\n","utf8");
+    if(fresh.length) await fs.appendFile(resultPath,fresh.map((result)=>JSON.stringify({source,model_version:MODEL_VERSION,recorded_at:new Date().toISOString(),...result})).join("\n")+"\n","utf8");
     if(newAlerts.length) await fs.appendFile(alertPath,newAlerts.map((row)=>JSON.stringify(row)).join("\n")+"\n","utf8");
     if (source === "station-api" && options?.createIncidents && alerts.length) {
       const log=await this.incidentLog(), states=new Map<string,Incident>();

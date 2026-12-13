@@ -22,6 +22,8 @@ An optional `fault_label` column can contain `1` for a verified sensor-fault obs
 
 Label quality, class balance, environmental conditions, and dataset provenance determine what those figures mean. Keep a separate later time period or stations for independent validation; do not tune thresholds and then report performance on the same data as a field result.
 
+Reports also include **event-level detection delay** when labels are supplied: for each contiguous run of `fault_label = 1`, the first flag within 24 hours and its delay in hours. A run with no flag is counted as missed, not as a zero-delay detection. Delay is more useful than a per-reading rate for a fault that persists. See [verified fault labels](LABEL-ACQUISITION.md) for the schema, sources and independence rules.
+
 An [experimental time-of-day comparison](../reports/chennai-time-baseline-comparison.md) replays the current detector against a same-UTC-hour robust baseline on the January sample and a later February sample from the same station. A small [synthetic spike check](../reports/chennai-synthetic-spike-check.json) changes one historical temperature reading at a time. These are exploratory tests, not measured fault accuracy; the candidate has not been deployed.
 
 A follow-up [multi-station comparison and controlled anomaly report](../reports/multistation-controlled-evaluation.md) matches flag counts on the January Chennai development sample, then uses that fixed threshold for later Chennai data and separate Singapore, Dubai, and London station-months. It also records smaller synthetic temperature, humidity, and pressure changes and 24-hour ramps. None of these samples supplies verified fault labels, so matched flag rates and synthetic flags do not establish field accuracy.

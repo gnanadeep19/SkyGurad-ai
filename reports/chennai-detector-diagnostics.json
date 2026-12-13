@@ -1,7 +1,8 @@
 {
   "dataset": "chennai-ghcnh-january-2024.csv",
   "sha256": "b06f4e60da9e9f5a4e11360eafb86d14e678e828b6c581671935472e5905204f",
-  "evaluated_at": "2026-11-12T19:39:42.938Z",
+  "evaluated_at": "2026-11-25T06:28:20.822Z",
+  "model_version": "v1.1.0",
   "rows": 248,
   "unique_observations": 248,
   "period": {
@@ -79,6 +80,14 @@
     "maximum": 3
   },
   "labeled_evaluation": null,
+  "flag_burden": [
+    {
+      "station_id": "INI0000VOMM",
+      "scored": 224,
+      "flagged": 69,
+      "flags_per_week": 17.33
+    }
+  ],
   "notes": [
     "Rolling evaluation scores each observation using earlier observations only; it is not an independent deployment validation.",
     "Flagged observations are not confirmed sensor faults.",

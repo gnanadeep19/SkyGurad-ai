@@ -23,6 +23,7 @@ CREATE TABLE IF NOT EXISTS observations (
 );
 CREATE INDEX IF NOT EXISTS observations_station_time_idx ON observations (station_id, observed_at DESC);
 CREATE INDEX IF NOT EXISTS observations_source_time_idx ON observations (source, observed_at DESC);
+CREATE INDEX IF NOT EXISTS observations_source_station_time_idx ON observations (source, station_id, observed_at DESC);
 -- Only newly submitted station readings enter the durable scoring queue.
 ALTER TABLE observations ADD COLUMN IF NOT EXISTS detection_state TEXT;
 CREATE INDEX IF NOT EXISTS observations_pending_detection_idx ON observations (observed_at, id) WHERE detection_state = 'pending';

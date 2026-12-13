@@ -1,4 +1,4 @@
-import { analyzeDrift, type DriftField, type DriftReading } from "../frontend/src/lib/drift.js";
+import { analyzeDrift, type DriftField, type DriftReading } from "../shared/drift.js";
 
 /** Conservative review signals; neither a flat value nor a shift proves a fault. */
 export function sustainedSignals(rows: DriftReading[], includeDrift = true) {

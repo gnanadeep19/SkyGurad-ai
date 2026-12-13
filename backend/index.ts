@@ -4,11 +4,18 @@ import path from "path";
 import { promises as fs } from "fs";
 import { fileURLToPath } from "url";
 import { createHash } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import { STATIONS } from "../shared/stations.js";
 import { installAuth } from "./auth.js";
 import { loadProjectEnv } from "./local-env.js";
 import { parse } from "csv-parse/sync";
 import { validateObservation, loadValidationLimits, type Observation, type ObservationEvent, type SourceMode, type StoredRow } from "./observations.js";
+import {
+  MODEL_VERSION, buildProfile, clamp, classifyWeatherEvent, scoreObservation, spatialContext,
+  type ApiStation, type DetectorConfig, type SpatialPoint, type StationThresholds, type Status, type TrainingProfile, type WeatherEvent,
+} from "./detector.js";
+import { readCalibration, type CalibrationMeta } from "./calibration.js";
+import { increment, prometheus, requestMetrics, setGauge, snapshot as metricsSnapshot } from "./metrics.js";
 import { createStorage, type Storage, type IngestDisposition, type ScoredObservation, type NotificationPolicy } from "./storage.js";
 import { IngestionScheduler } from "./ingestion-scheduler.js";
 import { EmailWorker, loadEmailConfig, sendTestEmail } from "./email-notifications.js";
@@ -23,57 +30,13 @@ import { sustainedSignals } from "./sustained-monitoring.js";
  * SkyGuard backend
  *
  * Data source order:
- *   1. Open-Meteo (current + 7 days of hourly context) for development/demo.
+ *   1. Open-Meteo (current readings every cycle, hourly context refreshed on a slower schedule) for development/demo.
  *   2. Local replay data if the network source is unavailable.
  * IMD AWS data, when configured, is a separate read-only reference.
  *
  * The anomaly detector is a small dependency-free Isolation Forest implementation
  * so the Node/TypeScript backend can run without a Python service.
  */
-
-type EventClassification = "regional_weather" | "localized_anomaly" | "mixed";
-type Color = "green" | "amber" | "red";
-type Status = "Healthy" | "Warning" | "Critical";
-
-
-type FeatureVector = number[];
-
-type ApiStation = Observation & {
-  state: string;
-  region: string;
-  status: Status;
-  health: number;
-  anomaly_score: number;
-  confidence: null;
-  color: Color;
-  deviations: { temperature: number; humidity: number; pressure: number };
-  affected: string[];
-  explanation: string;
-  suspected_cause: string;
-  recommended_action: string;
-  detector_evidence: {
-    model_version: string;
-    warning_threshold: number;
-    critical_threshold: number;
-    baseline_samples: number | null;
-    baseline_center: { temperature: number; humidity: number; pressure: number } | null;
-    previous: { timestamp: string; temperature: number; humidity: number; pressure: number } | null;
-  };
-};
-
-type WeatherEvent = {
-  classification: EventClassification;
-  label: string;
-  confidence: null;
-  evidence: string;
-  affected_stations: string[];
-};
-
-type DetectorConfig = {
-  warning_score: number;
-  critical_score: number;
-  regional_fraction: number;
-};
 
 type RealtimePayload = {
   source: SourceMode;
@@ -88,16 +51,6 @@ type RealtimePayload = {
   data_quality: { valid: number; expected: number; missing: number; duplicate: number; invalid: number };
 };
 
-type TrainingProfile = {
-  mean: number[];
-  std: number[];
-  robustCenter: number[];
-  robustSigma: number[];
-  forest: IsolationForest;
-  samples: number;
-};
-
-
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 loadProjectEnv(path.resolve(__dirname, ".."));
@@ -106,6 +59,7 @@ const port = Number(process.env.PORT || (process.env.NODE_ENV === "production" ?
 const imdConfig = imdReferenceConfig(process.env);
 const cacheTtlMs = Number(process.env.REALTIME_CACHE_TTL_MS || 5 * 60_000);
 const runtimeDirectory = process.env.SKYGUARD_DATA_DIR ? path.resolve(process.env.SKYGUARD_DATA_DIR) : path.resolve(__dirname, "..", "data", "runtime");
+const calibrationPath = process.env.SKYGUARD_CALIBRATION_FILE ? path.resolve(process.env.SKYGUARD_CALIBRATION_FILE) : path.join(runtimeDirectory, "detector-calibration.json");
 let storage: Storage;
 const validationLimits = loadValidationLimits();
 
@@ -120,7 +74,11 @@ let configRevision = 0;
 let lastGoodOpenMeteo: Observation[] | null = null;
 let lastGoodOpenMeteoAt: string | null = null;
 let profiles = new Map<string, TrainingProfile>();
+let calibration = new Map<string, StationThresholds>();
+let calibrationMeta: CalibrationMeta | null = null;
 let hourlyEstimates = new Map<string, Observation[]>();
+let hourlyFetchedAt = 0;
+let hourlyBuiltAt = new Map<string, string>();
 let stationSubmissionQueue: Promise<void> = Promise.resolve();
 const lastSustainedReview = new Map<string, number>();
 let stationScoringStatus = { last_attempt: null as string | null, last_error: null as string | null, pending: 0, pending_truncated: false };
@@ -138,263 +96,35 @@ const replayObservations: Observation[] = STATIONS.map((station, index) => ({
   timestamp: new Date().toISOString(),
 }));
 
-function clamp(value: number, min: number, max: number) {
-  return Math.min(max, Math.max(min, value));
-}
-
 function asNumber(value: unknown, fallback = NaN): number {
   const parsed = typeof value === "number" ? value : Number(value);
   return Number.isFinite(parsed) ? parsed : fallback;
 }
 
-function median(values: number[]) {
-  if (!values.length) return 0;
-  const sorted = [...values].sort((a, b) => a - b);
-  const middle = Math.floor(sorted.length / 2);
-  return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
-}
-
-function mad(values: number[], center: number) {
-  return median(values.map((value) => Math.abs(value - center)));
-}
-
-function standardize(rows: FeatureVector[]) {
-  const width = rows[0]?.length ?? 0;
-  const mean = Array.from({ length: width }, (_, j) => rows.reduce((sum, row) => sum + row[j], 0) / rows.length);
-  const std = Array.from({ length: width }, (_, j) => {
-    const variance = rows.reduce((sum, row) => sum + (row[j] - mean[j]) ** 2, 0) / Math.max(1, rows.length - 1);
-    return Math.max(variance ** 0.5, 1e-6);
-  });
-  return { mean, std };
-}
-
-function applyStandardize(row: FeatureVector, stats: { mean: number[]; std: number[] }) {
-  return row.map((value, index) => (value - stats.mean[index]) / stats.std[index]);
-}
-
-function observationFeatureRows(observations: Observation[]): FeatureVector[] {
-  const sorted = [...observations].sort((a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp));
-  return sorted.map((row, index) => {
-    const previous = sorted[Math.max(0, index - 1)];
-    return [
-      row.temperature,
-      row.humidity,
-      row.pressure,
-      index === 0 ? 0 : row.temperature - previous.temperature,
-      index === 0 ? 0 : row.humidity - previous.humidity,
-      index === 0 ? 0 : row.pressure - previous.pressure,
-    ];
-  });
-}
-
-function currentFeatures(current: Observation, history: Observation[]) {
-  const sorted = [...history].sort((a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp));
-  const previous = sorted[sorted.length - 1];
-  return [
-    current.temperature,
-    current.humidity,
-    current.pressure,
-    previous ? current.temperature - previous.temperature : 0,
-    previous ? current.humidity - previous.humidity : 0,
-    previous ? current.pressure - previous.pressure : 0,
-  ];
-}
-
-// --- Dependency-free Isolation Forest -------------------------------------
-// This follows the standard random isolation-tree idea: observations that are
-// easy to isolate have shorter average path lengths and therefore higher scores.
-
-class IsolationTree {
-  constructor(
-    private readonly leaf: boolean,
-    private readonly size: number,
-    private readonly feature = -1,
-    private readonly split = 0,
-    private readonly left: IsolationTree | null = null,
-    private readonly right: IsolationTree | null = null,
-  ) {}
-
-  static build(rows: FeatureVector[], depth: number, maxDepth: number, random: () => number): IsolationTree {
-    if (depth >= maxDepth || rows.length <= 1) return new IsolationTree(true, rows.length);
-    const featureCount = rows[0].length;
-    const feature = Math.floor(random() * featureCount);
-    const values = rows.map((row) => row[feature]);
-    const min = Math.min(...values);
-    const max = Math.max(...values);
-    if (min === max) return new IsolationTree(true, rows.length);
-    const split = min + random() * (max - min);
-    const leftRows = rows.filter((row) => row[feature] < split);
-    const rightRows = rows.filter((row) => row[feature] >= split);
-    if (!leftRows.length || !rightRows.length) return new IsolationTree(true, rows.length);
-    return new IsolationTree(false, rows.length, feature, split, IsolationTree.build(leftRows, depth + 1, maxDepth, random), IsolationTree.build(rightRows, depth + 1, maxDepth, random));
-  }
-
-  pathLength(row: FeatureVector, depth = 0): number {
-    if (this.leaf) return depth + averagePathLength(this.size);
-    return row[this.feature] < this.split ? this.left!.pathLength(row, depth + 1) : this.right!.pathLength(row, depth + 1);
-  }
-}
-
-class IsolationForest {
-  private trees: IsolationTree[] = [];
-  private sampleSize: number;
-
-  constructor(rows: FeatureVector[], treeCount = 64, sampleSize = 128, seed = 42) {
-    this.sampleSize = Math.min(sampleSize, rows.length);
-    const random = seededRandom(seed);
-    const maxDepth = Math.ceil(Math.log2(Math.max(2, this.sampleSize)));
-    for (let i = 0; i < treeCount; i++) {
-      const sample = randomSample(rows, this.sampleSize, random);
-      this.trees.push(IsolationTree.build(sample, 0, maxDepth, random));
-    }
-  }
-
-  score(row: FeatureVector) {
-    if (!this.trees.length) return 0.5;
-    const averagePath = this.trees.reduce((sum, tree) => sum + tree.pathLength(row), 0) / this.trees.length;
-    return 2 ** (-averagePath / averagePathLength(this.sampleSize));
-  }
-}
-
-function averagePathLength(n: number) {
-  if (n <= 1) return 0;
-  if (n === 2) return 1;
-  const harmonic = Math.log(n - 1) + 0.5772156649;
-  return 2 * harmonic - (2 * (n - 1)) / n;
-}
-
-function seededRandom(seed: number) {
-  let state = seed >>> 0;
-  return () => {
-    state = (1664525 * state + 1013904223) >>> 0;
-    return state / 4294967296;
-  };
-}
-
-function randomSample<T>(items: T[], count: number, random: () => number) {
-  const copy = [...items];
-  for (let i = copy.length - 1; i > 0; i--) {
-    const j = Math.floor(random() * (i + 1));
-    [copy[i], copy[j]] = [copy[j], copy[i]];
-  }
-  return copy.slice(0, count);
-}
-
-function buildProfile(history: Observation[]): TrainingProfile | null {
-  const rows = observationFeatureRows(history).filter((row) => row.every(Number.isFinite));
-  if (rows.length < 24) return null;
-  const stats = standardize(rows);
-  const robustCenter = Array.from({ length: rows[0].length }, (_, j) => median(rows.map((row) => row[j])));
-  const robustSigma = Array.from({ length: rows[0].length }, (_, j) => Math.max(mad(rows.map((row) => row[j]), robustCenter[j]) * 1.4826, 1e-3));
-  return { mean: stats.mean, std: stats.std, robustCenter, robustSigma, forest: new IsolationForest(rows.map((row) => applyStandardize(row, stats))), samples: rows.length };
-}
-
-function getDeviation(value: number, values: number[]) {
-  const center = median(values);
-  const robustSigma = Math.max(mad(values, center) * 1.4826, 0.1);
-  return (value - center) / robustSigma;
-}
-
-function scoreObservation(source: SourceMode, observation: Observation, history: Observation[], explicitProfile?: TrainingProfile | null, config: DetectorConfig = detectorConfig): ApiStation {
-  const profile = explicitProfile === undefined ? profiles.get(observation.station_id) : explicitProfile;
-  const historyForStation = history.filter((row) => row.station_id === observation.station_id);
-  const temperatureValues = historyForStation.map((row) => row.temperature).filter(Number.isFinite);
-  const humidityValues = historyForStation.map((row) => row.humidity).filter(Number.isFinite);
-  const pressureValues = historyForStation.map((row) => row.pressure).filter(Number.isFinite);
-
-  const vector = currentFeatures(observation, historyForStation);
-  const rawIsolation = profile ? profile.forest.score(applyStandardize(vector, { mean: profile.mean, std: profile.std })) : 0.5;
-
-  const deviations = profile
-    ? {
-        temperature: (observation.temperature - profile.robustCenter[0]) / profile.robustSigma[0],
-        humidity: (observation.humidity - profile.robustCenter[1]) / profile.robustSigma[1],
-        pressure: (observation.pressure - profile.robustCenter[2]) / profile.robustSigma[2],
-      }
-    : {
-        temperature: temperatureValues.length ? getDeviation(observation.temperature, temperatureValues) : 0,
-        humidity: humidityValues.length ? getDeviation(observation.humidity, humidityValues) : 0,
-        pressure: pressureValues.length ? getDeviation(observation.pressure, pressureValues) : 0,
-      };
-
-  // Isolation Forest scores depend on the size/shape of the training sample.
-  // Blend the forest score with robust multivariate deviation so the dashboard
-  // remains stable during the first few hours of a new station.
-  const zSignal = clamp(
-    (Math.abs(deviations.temperature) / 4 + Math.abs(deviations.humidity) / 4 + Math.abs(deviations.pressure) / 3) / 3,
-    0,
-    1,
-  );
-  const isolationSignal = clamp((rawIsolation - 0.35) / 0.5, 0, 1);
-  const anomalyScore = Number(clamp(profile ? isolationSignal * 0.7 + zSignal * 0.3 : zSignal, 0.01, 0.99).toFixed(2));
-  const status: Status = anomalyScore >= config.critical_score ? "Critical" : anomalyScore >= config.warning_score ? "Warning" : "Healthy";
-  const health = Math.round(100 - anomalyScore * 65);
-  const affected = [
-    Math.abs(deviations.temperature) >= 2 ? "temperature" : "",
-    Math.abs(deviations.humidity) >= 2 ? "humidity" : "",
-    Math.abs(deviations.pressure) >= 2 ? "pressure" : "",
-  ].filter(Boolean);
-
-  const strongest = [
-    ["temperature", Math.abs(deviations.temperature)],
-    ["humidity", Math.abs(deviations.humidity)],
-    ["pressure", Math.abs(deviations.pressure)],
-  ].sort((a, b) => Number(b[1]) - Number(a[1]))[0][0];
-
-  let explanation = "No anomaly was flagged for this observation; sensor condition has not been verified.";
-  let suspectedCause = "Cause not determined";
-  if (status === "Warning") {
-    explanation = `The observation exceeded the warning threshold. Its largest baseline deviation is ${strongest}; review the reading and its context.`;
-    suspectedCause = "Cause not determined";
-  }
-  if (status === "Critical") {
-    explanation = `The observation exceeded the critical threshold. Its largest baseline deviation is ${strongest}. This is not proof of a sensor fault.`;
-    suspectedCause = "Cause not determined";
-  }
-
-  const locationMeta = STATIONS.find((station) => station.station_id === observation.station_id);
-  const previous = [...historyForStation].filter(row => Date.parse(row.timestamp) < Date.parse(observation.timestamp)).sort((a,b) => Date.parse(b.timestamp)-Date.parse(a.timestamp))[0];
-  return {
-    ...observation,
-    state: locationMeta?.state ?? "Unknown",
-    region: locationMeta?.region ?? "Unknown",
-    status,
-    health: clamp(health, 20, 100),
-    anomaly_score: anomalyScore,
-    // No probability has been calibrated against labeled sensor faults.
-    confidence: null,
-    color: status === "Critical" ? "red" : status === "Warning" ? "amber" : "green",
-    deviations: {
-      temperature: Number(deviations.temperature.toFixed(1)),
-      humidity: Number(deviations.humidity.toFixed(1)),
-      pressure: Number(deviations.pressure.toFixed(1)),
-    },
-    affected,
-    explanation,
-    suspected_cause: suspectedCause,
-    recommended_action: recommendationFor(source, status, String(strongest)),
-    detector_evidence: {
-      model_version: "v1.0.0", warning_threshold: config.warning_score, critical_threshold: config.critical_score,
-      baseline_samples: profile?.samples ?? null,
-      baseline_center: profile ? { temperature: profile.robustCenter[0], humidity: profile.robustCenter[1], pressure: profile.robustCenter[2] } : null,
-      previous: previous ? { timestamp: previous.timestamp, temperature: previous.temperature, humidity: previous.humidity, pressure: previous.pressure } : null,
-    },
-  };
-}
+// Detector scoring lives in ./detector.ts.
 
 function normaliseObservation(raw: Record<string, unknown>): Observation | null {
   return validateObservation(raw, { source: "open-meteo", allowFuture: true, limits: validationLimits }).observation;
 }
 
-async function fetchJson(url: string, headers: Record<string, string> = {}) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 12_000);
-  try {
-    const response = await fetch(url, { signal: controller.signal, headers: { Accept: "application/json", ...headers } });
-    if (!response.ok) throw new Error(`Weather source responded ${response.status}`);
-    return await response.json();
-  } finally {
-    clearTimeout(timer);
+async function fetchJson(url: string) {
+  for (let attempt = 0; ; attempt++) {
+    if (attempt > 0) await delay(350);
+    let response: Response;
+    try {
+      response = await fetch(url, { signal: AbortSignal.timeout(12_000), headers: { Accept: "application/json" } });
+      if (response.ok) return await response.json();
+    } catch (error) {
+      const transient = error instanceof TypeError || (error instanceof DOMException && error.name === "TimeoutError");
+      if (attempt > 0 || !transient) throw error;
+      continue;
+    }
+
+    await response.body?.cancel().catch(() => {});
+    const transient = [408, 500, 502, 503, 504].includes(response.status);
+    if (attempt > 0 || !transient || response.headers.has("Retry-After")) {
+      throw new Error(`Weather source responded ${response.status}`);
+    }
   }
 }
 
@@ -411,12 +141,22 @@ function getOpenMeteoLocations() {
   return STATIONS;
 }
 
+function hourlyRefreshIntervalMs() {
+  const configured = Number(process.env.SKYGUARD_HOURLY_REFRESH_MINUTES ?? 60);
+  return (Number.isFinite(configured) && configured > 0 ? clamp(configured, 1, 1440) : 60) * 60_000;
+}
+
 async function fetchOpenMeteoObservations(events: ObservationEvent[]): Promise<Observation[]> {
   const locations = getOpenMeteoLocations();
   const rows: Observation[] = [];
+  // Hourly history advances once an hour, so polling it on every cycle mostly
+  // re-downloads unchanged values. Fetch current values every cycle and the
+  // hourly window on its own slower schedule.
+  const refreshHourly = hourlyEstimates.size === 0 || Date.now() - hourlyFetchedAt >= hourlyRefreshIntervalMs();
   // Publish new profiles only when every requested batch succeeds.
   const nextProfiles = new Map(profiles);
   const nextHourlyEstimates = new Map<string, Observation[]>();
+  const nextHourlyBuiltAt = new Map(hourlyBuiltAt);
   const batchSize = 20;
   for (let offset = 0; offset < locations.length; offset += batchSize) {
     const batch = locations.slice(offset, offset + batchSize);
@@ -424,11 +164,14 @@ async function fetchOpenMeteoObservations(events: ObservationEvent[]): Promise<O
       latitude: batch.map((location: any) => location.latitude).join(","),
       longitude: batch.map((location: any) => location.longitude).join(","),
       current: "temperature_2m,relative_humidity_2m,surface_pressure",
-      hourly: "temperature_2m,relative_humidity_2m,surface_pressure",
-      past_days: "7",
-      forecast_days: "1",
       timezone: "Asia/Kolkata",
     });
+    if (refreshHourly) {
+      // Four days cover the 96-reading detector window (BASELINE_WINDOW).
+      query.set("hourly", "temperature_2m,relative_humidity_2m,surface_pressure");
+      query.set("past_days", "4");
+      query.set("forecast_days", "1");
+    }
     const body = await fetchJson(`https://api.open-meteo.com/v1/forecast?${query.toString()}`);
     const items = Array.isArray(body) ? body : [body];
     for (let index = 0; index < items.length; index++) {
@@ -445,7 +188,7 @@ async function fetchOpenMeteoObservations(events: ObservationEvent[]): Promise<O
       events.push(candidate);
       if (candidate.observation) rows.push(candidate.observation);
 
-      const hourly = item?.hourly;
+      const hourly = refreshHourly ? item?.hourly : null;
       if (hourly?.time?.length) {
         const history: Observation[] = [];
         for (let i = 0; i < hourly.time.length; i++) {
@@ -457,75 +200,31 @@ async function fetchOpenMeteoObservations(events: ObservationEvent[]): Promise<O
           });
           if (hourlyObservation && Date.parse(hourlyObservation.timestamp) <= Date.now()) history.push(hourlyObservation);
         }
-        const profile = buildProfile(history);
-        if (profile) nextProfiles.set(base.station_id, profile);
+        const newest = history[history.length - 1]?.timestamp;
+        // Refit the forest only when the hourly window actually advanced.
+        if (newest && newest !== hourlyBuiltAt.get(base.station_id)) {
+          const profile = buildProfile(history);
+          if (profile) {
+            nextProfiles.set(base.station_id, profile);
+            nextHourlyBuiltAt.set(base.station_id, newest);
+          }
+        }
         nextHourlyEstimates.set(base.station_id, history);
       }
     }
   }
   if (!rows.length) throw new Error("Open-Meteo returned no valid observations");
   profiles = nextProfiles;
-  hourlyEstimates = nextHourlyEstimates;
+  if (refreshHourly) {
+    hourlyEstimates = nextHourlyEstimates;
+    hourlyBuiltAt = nextHourlyBuiltAt;
+    hourlyFetchedAt = Date.now();
+  }
   lastGoodOpenMeteo = rows;
   lastGoodOpenMeteoAt = new Date().toISOString();
   return rows;
 }
 
-
-function haversineKm(a: Observation, b: Observation) {
-  const toRad = (value: number) => value * Math.PI / 180;
-  const dLat = toRad(b.latitude - a.latitude);
-  const dLon = toRad(b.longitude - a.longitude);
-  const lat1 = toRad(a.latitude);
-  const lat2 = toRad(b.latitude);
-  const x = Math.sin(dLat / 2) ** 2 + Math.sin(dLon / 2) ** 2 * Math.cos(lat1) * Math.cos(lat2);
-  return 6371 * 2 * Math.atan2(Math.sqrt(x), Math.sqrt(1 - x));
-}
-
-function classifyWeatherEvent(stations: ApiStation[]): WeatherEvent {
-  const affected = stations.filter((station) => station.status !== "Healthy");
-  const critical = stations.filter((station) => station.status === "Critical");
-  if (!affected.length) {
-    return { classification: "mixed", label: "No network anomalies flagged", confidence: null, evidence: "No station currently exceeds the configured anomaly threshold. This does not establish that sensors are fault-free.", affected_stations: [] };
-  }
-
-  let supported = 0;
-  for (const station of affected) {
-    const nearby = stations.filter((candidate) => candidate.station_id !== station.station_id && haversineKm(station, candidate) <= 250);
-    const peers = nearby.filter((candidate) => candidate.status !== "Healthy");
-    if (peers.length >= 1) supported++;
-  }
-  const spatialAgreement = affected.length ? supported / affected.length : 0;
-  const regional = affected.length >= Math.max(2, Math.ceil(stations.length * detectorConfig.regional_fraction)) && spatialAgreement >= 0.4;
-
-  if (regional) {
-    return {
-      classification: "regional_weather",
-      label: "Regional pattern needs review",
-      confidence: null,
-      evidence: `${affected.length} of ${stations.length} stations exceed the threshold and ${Math.round(spatialAgreement * 100)}% of affected stations have nearby anomalies. Compare independent observations before determining the cause.`,
-      affected_stations: affected.map((station) => station.station_id),
-    };
-  }
-
-  if (critical.length) {
-    return {
-      classification: "localized_anomaly",
-      label: "Localized anomaly needs review",
-      confidence: null,
-      evidence: `${critical.length} station${critical.length > 1 ? "s" : ""} exceed the critical threshold without broad spatial agreement. Compare nearby observations and investigate possible data or equipment issues.`,
-      affected_stations: critical.map((station) => station.station_id),
-    };
-  }
-
-  return {
-    classification: "mixed",
-    label: "Localized deviation needs review",
-    confidence: null,
-    evidence: `${affected.length} station${affected.length > 1 ? "s" : ""} exceed the warning threshold, but the network does not yet show enough spatial agreement for a regional-event call.`,
-    affected_stations: affected.map((station) => station.station_id),
-  };
-}
 
 function createReplayObservations(events: ObservationEvent[]): Observation[] {
   const candidates = replayObservations.map((item) => validateObservation({ ...item, timestamp: new Date().toISOString() }, { source: "replay", limits: validationLimits }));
@@ -570,24 +269,35 @@ async function buildPayload(background = false): Promise<RealtimePayload> {
   if (source !== "replay" && Number.isFinite(sourceAgeMinutes) && sourceAgeMinutes > 0 && observations.length && observations.every((observation) => Date.now() - Date.parse(observation.timestamp) > sourceAgeMinutes * 60000)) sourceStale = true;
 
   // Use only earlier observations from the same source when scoring this batch.
+  // Group history once so scoring does not rescan the whole window per station.
   const recentHistory = await storage.history({ hours: 168, source, limit: 100000 });
-  const enriched = observations.map((observation) => ({ ...scoreObservation(source, observation, recentHistory.filter((row) => Date.parse(row.timestamp) < Date.parse(observation.timestamp))), observation_stale: sourceStale || (source !== "replay" && Number.isFinite(sourceAgeMinutes) && sourceAgeMinutes > 0 && Date.now() - Date.parse(observation.timestamp) > sourceAgeMinutes * 60000) }));
+  const historyByStation = new Map<string, StoredRow[]>();
+  for (const row of recentHistory) {
+    const bucket = historyByStation.get(row.station_id);
+    if (bucket) bucket.push(row);
+    else historyByStation.set(row.station_id, [row]);
+  }
+  const enriched = observations.map((observation) => ({
+    ...scoreObservation(source, observation, (historyByStation.get(observation.station_id) ?? []).filter((row) => Date.parse(row.timestamp) < Date.parse(observation.timestamp)), profiles.get(observation.station_id) ?? null, detectorConfig, calibration.get(observation.station_id) ?? null),
+    observation_stale: sourceStale || (source !== "replay" && Number.isFinite(sourceAgeMinutes) && sourceAgeMinutes > 0 && Date.now() - Date.parse(observation.timestamp) > sourceAgeMinutes * 60000),
+  }));
+  const withSpatial = enriched.map((row) => ({ ...row, spatial_context: spatialContext(row, enriched) }));
   const quality = await storage.ingest(events);
-  await storage.recordResults(source, enriched.map((row) => ({ ...row, model_version: "v1.0.0", detector_settings: detectorConfig })));
+  await storage.recordResults(source, withSpatial.map((row) => ({ ...row, model_version: MODEL_VERSION, detector_settings: detectorConfig })));
 
   return {
     source,
     source_label: source === "open-meteo" ? (usedCachedSource ? "Open-Meteo (cached)" : sourceStale ? "Open-Meteo (stale)" : "Open-Meteo") : "Replay fallback",
     source_stale: sourceStale,
     last_sync: sourceStale && lastGoodOpenMeteoAt ? lastGoodOpenMeteoAt : new Date().toISOString(),
-    stations: enriched,
-    anomalies: enriched.filter((station) => station.status === "Critical").length,
+    stations: withSpatial,
+    anomalies: withSpatial.filter((station) => station.status === "Critical").length,
     model: {
       name: "SkyGuard anomaly detector",
-      version: "v1.0.0",
+      version: MODEL_VERSION,
       method: "Isolation Forest + robust station baseline + spatial consistency",
     },
-    weather_event: classifyWeatherEvent(enriched),
+    weather_event: classifyWeatherEvent(withSpatial, detectorConfig),
     detector_config: detectorConfig,
     data_quality: {
       valid: observations.length,
@@ -621,6 +331,9 @@ async function processPendingStationObservations() {
   const detection = { status: "complete" as "complete" | "pending" | "failed", scored: 0, flagged: 0, insufficient: 0, stale_or_superseded: 0, pending: 0, pending_truncated: false };
   stationScoringStatus.last_attempt = new Date().toISOString();
   try {
+    const peerRows = await storage.history({ hours: 168, source: "station-api", limit: 20_000 });
+    const latestPeers = new Map<string, StoredRow>();
+    for (const row of peerRows) latestPeers.set(row.station_id, row);
     const sourceAge = Number(process.env.SKYGUARD_SOURCE_MAX_AGE_MINUTES ?? 30);
     const maxAge = Number.isFinite(sourceAge) && sourceAge > 0 ? sourceAge : 30;
     const config = { ...detectorConfig };
@@ -636,7 +349,7 @@ async function processPendingStationObservations() {
       const longHistory = await storage.historyRange({stationId:candidate.station_id,source:"station-api",start:new Date(Date.parse(candidate.timestamp)-(reviewDrift ? 15*86400_000 : 2*3600_000)).toISOString(),end:candidate.timestamp,limit:reviewDrift ? 30000 : 10000});
       const sustained = sustainedSignals([...longHistory, candidate], reviewDrift);
       if (!profile && !sustained.frozen.length && !sustained.drift.length) { await storage.finishStationObservation(candidate.station_id, candidate.timestamp, "insufficient"); detection.insufficient++; continue; }
-      const result: ScoredObservation = { ...scoreObservation("station-api", candidate, prior, profile, config), confidence: null, model_version: "v1.0.0", detector_settings: config, baseline_readings: prior.length, detection_context: fresh ? "station-api fresh submission" : "station-api historical submission" };
+      const result: ScoredObservation = { ...scoreObservation("station-api", candidate, prior, profile, config, calibration.get(candidate.station_id) ?? null), confidence: null, model_version: MODEL_VERSION, detector_settings: config, baseline_readings: prior.length, detection_context: fresh ? "station-api fresh submission" : "station-api historical submission" };
       if (sustained.frozen.length || sustained.drift.length) {
         result.status = result.status === "Critical" ? "Critical" : "Warning";
         result.affected = Array.from(new Set([...(Array.isArray(result.affected) ? result.affected : []), ...sustained.frozen, ...sustained.drift]));
@@ -644,12 +357,15 @@ async function processPendingStationObservations() {
         result.explanation = `Review required: ${sustained.frozen.length ? `nearly unchanged ${sustained.frozen.join(", ")} readings; ` : ""}${sustained.drift.length ? `sustained change in ${sustained.drift.join(", ")}; ` : ""}these patterns can occur without a sensor fault.`;
         result.recommended_action = "Compare independent readings and inspect the station history before diagnosing a fault.";
       }
+      result.spatial_context = spatialContext(result as unknown as SpatialPoint, Array.from(latestPeers.values()).filter((row) => row.station_id !== result.station_id));
       await storage.recordResults("station-api", [result], { createIncidents: fresh, notificationPolicy });
+      latestPeers.set(candidate.station_id, candidate);
       // PostgreSQL commits the score, incident and queue state together. File mode
       // records completion after the result and remains a single-process prototype.
       if (storage.kind === "file") await storage.finishStationObservation(candidate.station_id, candidate.timestamp, "complete");
       if (reviewDrift) lastSustainedReview.set(candidate.station_id, Date.parse(candidate.timestamp));
       detection.scored++;
+      increment("station_scoring_total", { result: result.status.toLowerCase() });
       if (result.status === "Warning" || result.status === "Critical") detection.flagged++;
     }
     const remaining = await storage.pendingStationObservations(1001);
@@ -657,6 +373,7 @@ async function processPendingStationObservations() {
     detection.pending_truncated = remaining.length > 1000;
     if (remaining.length) detection.status = "pending";
     stationScoringStatus = { last_attempt: stationScoringStatus.last_attempt, last_error: null, pending: detection.pending, pending_truncated: detection.pending_truncated };
+    setGauge("station_scoring_pending", detection.pending);
   } catch (error) {
     console.warn("Station scoring failed; pending readings will be retried.", error instanceof Error ? error.name : "Unknown error");
     detection.status = "failed";
@@ -706,32 +423,44 @@ async function analyzeCsv(content: string) {
       const prior = sorted.slice(Math.max(0, index - 96), index);
       // Refit periodically from strictly earlier readings; never train on future rows.
       if (index >= 24 && (index === 24 || (index - 24) % 24 === 0)) profile = buildProfile(prior);
-      const scored = profile ? scoreObservation("uploaded", row, prior, profile, analysisConfig) : null;
+      const scored = profile ? scoreObservation("uploaded", row, prior, profile, analysisConfig, calibration.get(row.station_id) ?? null) : null;
       if (scored) { scoredCount++; if (scored.status === "Warning") warningCount++; if (scored.status === "Critical") criticalCount++; }
       series.push({ station_id: row.station_id, timestamp: row.timestamp, anomaly_score: scored?.anomaly_score ?? null, status: scored?.status ?? "Insufficient data", temperature: row.temperature, pressure: row.pressure, humidity: row.humidity });
       if (index === sorted.length - 1) {
-        const latest = scored ?? scoreObservation("uploaded", row, prior, null, analysisConfig);
+        const latest = scored ?? scoreObservation("uploaded", row, prior, null, analysisConfig, calibration.get(row.station_id) ?? null);
         results.push({ ...latest, status: scored?.status ?? "Insufficient data", anomaly_score: scored?.anomaly_score ?? null, health: scored?.health ?? null, confidence: null, explanation: scored?.explanation ?? "At least 24 earlier unique readings are needed to build a station baseline.", suspected_cause: scored?.suspected_cause ?? "Insufficient history", recommended_action: scored?.recommended_action ?? "Provide more historical readings before interpreting the station status.", readings_count: sorted.length, baseline_readings: prior.length, baseline_available: scored !== null });
       }
       if (index > 0 && index % 64 === 0) await new Promise<void>((resolve) => setImmediate(resolve));
     }
   }
   const timestamps = Array.from(unique.values(), (row) => row.timestamp).sort();
-  return { rows: observations.length, unique_observations: unique.size, period: timestamps.length ? { start: timestamps[0], end: timestamps[timestamps.length - 1] } : null, stations: results, series, historical_summary: { scored: scoredCount, insufficient: unique.size - scoredCount, warning: warningCount, critical: criticalCount, baseline_window: 96, refit_interval: 24, minimum_history: 24 }, thresholds: analysisConfig, errors, quality: summary, model: "Isolation Forest + rolling robust station baseline" };
+  return { rows: observations.length, unique_observations: unique.size, period: timestamps.length ? { start: timestamps[0], end: timestamps[timestamps.length - 1] } : null, stations: results, series, historical_summary: { scored: scoredCount, insufficient: unique.size - scoredCount, warning: warningCount, critical: criticalCount, baseline_window: 96, refit_interval: 24, minimum_history: 24 }, model_version: MODEL_VERSION, thresholds: analysisConfig, errors, quality: summary, model: "Isolation Forest + rolling robust station baseline" };
 }
 
 async function startServer() {
   const app = express();
   const server = createServer(app);
+  app.use(requestMetrics);
   if (process.env.SKYGUARD_TRUST_PROXY === "1") app.set("trust proxy", 1);
   storage = await createStorage({ directory: runtimeDirectory, schemaPath: path.resolve(__dirname, "schema.sql"), databaseUrl: process.env.DATABASE_URL, limits: validationLimits });
   await storage.seedStations(STATIONS);
   detectorConfig = await storage.getSettings(detectorConfig);
   if (![detectorConfig.warning_score, detectorConfig.critical_score, detectorConfig.regional_fraction].every(Number.isFinite) || detectorConfig.warning_score >= detectorConfig.critical_score || detectorConfig.warning_score < 0.05 || detectorConfig.critical_score > 0.99 || detectorConfig.regional_fraction < 0.2 || detectorConfig.regional_fraction > 1) throw new Error("Stored detector settings are invalid; restore a valid settings backup before starting.");
+  const loadedCalibration = await readCalibration(calibrationPath);
+  calibration = loadedCalibration.stations;
+  calibrationMeta = loadedCalibration.meta;
+  if (calibrationMeta?.model_version && calibrationMeta.model_version !== MODEL_VERSION) {
+    console.warn(`Calibration was built for ${calibrationMeta.model_version}; current model is ${MODEL_VERSION}. Using global thresholds.`);
+    calibration = new Map();
+  }
   console.log(`SkyGuard storage: ${storage.kind}`);
   app.use(express.json({ limit: "12mb" }));
   // Process readiness only; does not expose configuration, accounts or source data.
   app.get("/healthz", (_req, res) => res.status(200).json({ ok: true }));
+  app.get("/metrics", (_req, res) => {
+    res.setHeader("Content-Type", "text/plain; version=0.0.4; charset=utf-8");
+    res.send(prometheus());
+  });
   const handleStationObservations: RequestHandler = async (req, res) => {
     const rows = req.body?.observations;
     if (!Array.isArray(rows) || rows.length < 1 || rows.length > 100 || rows.some((row) => !row || typeof row !== "object" || Array.isArray(row))) return res.status(400).json({ error: "Provide an observations array containing 1 to 100 JSON objects." });
@@ -848,7 +577,16 @@ async function startServer() {
 
   const configuredInterval = Number(process.env.SKYGUARD_INGEST_INTERVAL_MINUTES ?? 15);
   if (!Number.isFinite(configuredInterval) || configuredInterval < 1 || configuredInterval > 1440) throw new Error("SKYGUARD_INGEST_INTERVAL_MINUTES must be between 1 and 1440.");
-  const scheduler = new IngestionScheduler(configuredInterval * 60_000, () => getPayload(true, true));
+  const scheduler = new IngestionScheduler(configuredInterval * 60_000, async () => {
+    try {
+      const payload = await getPayload(true, true);
+      increment("ingestion_runs_total", { result: "success" });
+      return payload;
+    } catch (error) {
+      increment("ingestion_runs_total", { result: "failure" });
+      throw error;
+    }
+  });
   const emailWorker = emailConfig ? new EmailWorker(storage, emailConfig) : null;
   let arrivalMonitorRunning = false;
   const monitorStationArrival = async () => {
@@ -896,6 +634,38 @@ async function startServer() {
     }
   });
 
+  app.get("/api/calibration", (_req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    const ageDays = calibrationMeta?.generated_at && Number.isFinite(Date.parse(calibrationMeta.generated_at))
+      ? Math.max(0, Math.floor((Date.now() - Date.parse(calibrationMeta.generated_at)) / 86_400_000))
+      : null;
+    res.json({
+      file: path.basename(calibrationPath),
+      model_version: MODEL_VERSION,
+      active_stations: calibration.size,
+      meta: calibrationMeta,
+      age_days: ageDays,
+      stale: calibration.size === 0 || ageDays === null || ageDays > 30,
+      target: calibrationMeta?.target ?? { warning_budget: 0.05, critical_budget: 0.01 },
+      stations: Object.fromEntries(calibration),
+      description: "Per-station thresholds derived from a review budget; not calibrated fault probabilities.",
+    });
+  });
+
+  app.get("/api/metrics", async (_req, res) => {
+    if (res.locals.user.role !== "administrator") return res.status(403).json({ error: "Administrator access required." });
+    try {
+      res.setHeader("Cache-Control", "no-store");
+      res.json({
+        ...metricsSnapshot(),
+        queues: {
+          station_scoring: (await storage.pendingStationObservations(1001)).length,
+          notifications: await storage.notificationCounts(),
+        },
+      });
+    } catch { res.status(500).json({ error: "Unable to read metrics." }); }
+  });
+
   app.get("/api/config", (_req, res) => {
     res.setHeader("Cache-Control", "no-store");
     res.json(detectorConfig);
@@ -935,11 +705,13 @@ async function startServer() {
       const configuredAge = Number(process.env.SKYGUARD_SOURCE_MAX_AGE_MINUTES ?? 30);
       const staleAfterMinutes = Number.isFinite(configuredAge) && configuredAge > 0 ? configuredAge : 30;
       const config = { ...detectorConfig };
+      const latestByStation = Array.from(stations.values(), (group) => group[group.length - 1]);
       const monitored = Array.from(stations.values(), (group) => {
         const latest = group[group.length - 1];
         const prior = group.slice(Math.max(0, group.length - 97), -1);
         const profile = buildProfile(prior);
-        const scored = profile ? scoreObservation("station-api", latest, prior, profile, config) : null;
+        const scored = profile ? scoreObservation("station-api", latest, prior, profile, config, calibration.get(latest.station_id) ?? null) : null;
+        if (scored) scored.spatial_context = spatialContext(scored, latestByStation.filter((row) => row.station_id !== latest.station_id));
         return { station_id: latest.station_id, station_name: latest.station_name, timestamp: latest.timestamp, received_at: latest.recorded_at, latitude: latest.latitude, longitude: latest.longitude, temperature: latest.temperature, humidity: latest.humidity, pressure: latest.pressure, stale: Date.now() - Date.parse(latest.timestamp) > staleAfterMinutes * 60_000, baseline_readings: prior.length, anomaly_score: scored?.anomaly_score ?? null, status: scored?.status ?? "Insufficient data", explanation: scored?.explanation ?? "At least 24 earlier valid readings from this station are needed for a baseline." };
       }).sort((a,b) => Date.parse(b.timestamp) - Date.parse(a.timestamp));
       const recentEvents = (await storage.alertHistory(undefined, "station-api")).slice(0, 10).map((event: any) => ({ id: event.id ?? null, source: event.source, station_id: event.station_id, station_name: event.details?.station_name ?? event.station_id, timestamp: event.opened_at, severity: event.severity, anomaly_score: event.details?.anomaly_score ?? null, explanation: event.details?.explanation ?? "Explanation not recorded; review the original observation and independent evidence.", details: event.details && typeof event.details === "object" ? {...event.details,confidence:null} : {} }));
@@ -968,7 +740,7 @@ async function startServer() {
         fs.readFile(path.join(projectRoot, "data", "noaa", "chennai-ghcnh-january-2024.csv")),
       ]);
       const report = JSON.parse(reportText);
-      if (report.dataset !== "chennai-ghcnh-january-2024.csv" || report.sha256 !== createHash("sha256").update(dataset).digest("hex") || !Array.isArray(report.utc_hour_breakdown) || !report.historical_summary || report.labeled_evaluation !== null) return res.status(503).json({ error: "The saved evaluation is missing or does not match the dataset." });
+      if (report.dataset !== "chennai-ghcnh-january-2024.csv" || report.model_version !== MODEL_VERSION || report.sha256 !== createHash("sha256").update(dataset).digest("hex") || !Array.isArray(report.utc_hour_breakdown) || !report.historical_summary || report.labeled_evaluation !== null) return res.status(503).json({ error: "The saved evaluation is missing or does not match the dataset and model version." });
       res.json({ report, description: "Offline, unlabeled NOAA sample; not a measure of confirmed sensor-fault accuracy." });
     } catch { res.status(503).json({ error: "The saved evaluation is unavailable." }); }
   });
@@ -1006,6 +778,20 @@ async function startServer() {
     if (req.params.id.length > 64) return res.status(400).json({ error: "Invalid incident ID." });
     try { res.json({ actions: await storage.incidentActions(req.params.id) }); }
     catch { res.status(500).json({ error: "Unable to load incident history." }); }
+  });
+  app.post("/api/station-incidents/bulk", async (req, res) => {
+    const ids = req.body?.ids;
+    const action = req.body?.action;
+    const note = req.body?.note ?? "";
+    if (!Array.isArray(ids) || ids.length < 1 || ids.length > 100 || ids.some((id) => typeof id !== "string" || !id || id.length > 64) || !["acknowledge", "investigate", "resolve"].includes(action) || typeof note !== "string" || note.length > 1000) return res.status(400).json({ error: "Provide 1 to 100 incident IDs and a valid action." });
+    const results = [];
+    for (const id of ids) {
+      try {
+        const result = await storage.transitionIncident(id, action as "acknowledge" | "investigate" | "resolve", res.locals.user.id, note.trim(), { actorName: res.locals.user.username });
+        results.push({ id, ok: !result.error, error: result.error ?? null });
+      } catch { results.push({ id, ok: false, error: "failed" }); }
+    }
+    res.json({ results, updated: results.filter((result) => result.ok).length });
   });
   app.post("/api/station-incidents/:id/assign", async (req,res) => {
     const assigneeId=req.body?.assignee_id;

@@ -1,4 +1,5 @@
 """Shared helpers for building the SkyGuard AI presentation."""
+from pptx.chart.data import CategoryChartData
 from pptx.dml.color import RGBColor
 from pptx.enum.chart import XL_LABEL_POSITION
 from pptx.enum.shapes import MSO_SHAPE
